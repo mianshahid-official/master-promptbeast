@@ -1,6 +1,7 @@
 {
   "modal_api_url": "https://joybenny3333--omnivoice-studio-fastapi-app.modal.run",
   "api_key": "",
+  "api_keys": [],
   "auth_token": "",
   "default_model": "qwen/qwen3.8-27b",
   "default_subject_id": "history",

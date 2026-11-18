@@ -2471,12 +2471,149 @@ class MainWindow(QMainWindow):
             self.prompt_grid.update_progress(msg, curr_val)
 
     def _on_replan(self):
-        self.plan_approval_banner.setVisible(False)
-        self.start_gen_btn.setEnabled(True)
-        self.start_gen_btn.setText("➔ Next: Proceed to Studio (Review & Expand Prompts)")
+        """
+        Re-plans the entire script and storyboard:
+        1. Ensures storyboard text and narration (speech.json) are loaded.
+        2. Re-runs alignment with exact word timestamps from speech.json.
+        3. Updates project scenes and refreshes PromptGridWidget with force=True.
+        4. Re-enables Approve Plan button and updates status.
+        """
         self.progress_panel.set_running_state(False)
         if hasattr(self, "prompt_grid"):
             self.prompt_grid.hide_progress()
+
+        # 1. Resolve Storyboard Text
+        storyboard_text = ""
+        if hasattr(self, "workflow_panel") and hasattr(self.workflow_panel, "txt_visual_ideas"):
+            storyboard_text = self.workflow_panel.txt_visual_ideas.toPlainText().strip()
+
+        # If empty in workflow panel, look for storyboard.txt in project directory or nearby folders
+        if not storyboard_text and hasattr(self, "project") and self.project:
+            p_dir = Path(self.project.project_dir) if self.project.project_dir else None
+            candidates = []
+            if p_dir and p_dir.exists():
+                candidates.extend([p_dir / "storyboard.txt", p_dir / "sample data.txt"])
+            candidates.extend([
+                Path("New folder/storyboard.txt"),
+                Path("storyboard.txt"),
+                Path("audio and files/storyboard.txt"),
+            ])
+            for c in candidates:
+                if c.exists():
+                    try:
+                        storyboard_text = c.read_text(encoding="utf-8").strip()
+                        if hasattr(self, "workflow_panel") and hasattr(self.workflow_panel, "txt_visual_ideas"):
+                            self.workflow_panel.txt_visual_ideas.setPlainText(storyboard_text)
+                        break
+                    except Exception:
+                        pass
+
+        # 2. Resolve Narration / Speech JSON
+        narration = None
+        if hasattr(self, "workflow_panel") and self.workflow_panel.narration:
+            narration = self.workflow_panel.narration
+        elif hasattr(self, "project") and self.project and self.project.state.narration:
+            narration = self.project.state.narration
+
+        if not narration or not narration.words:
+            # Attempt to auto-load speech.json
+            p_dir = Path(self.project.project_dir) if (hasattr(self, "project") and self.project and self.project.project_dir) else None
+            json_cands = []
+            if p_dir and p_dir.exists():
+                json_cands.extend([p_dir / "speech.json", p_dir / "narration.json"])
+            json_cands.extend([
+                Path("New folder/speech.json"),
+                Path("audio and files/speech.json"),
+                Path("speech.json"),
+            ])
+            for jc in json_cands:
+                if jc.exists():
+                    try:
+                        from app.core.narration_workflow import import_script_json
+                        res = import_script_json(str(jc))
+                        if res.success and res.narration:
+                            narration = res.narration
+                            if hasattr(self, "workflow_panel"):
+                                self.workflow_panel.narration = narration
+                                self.workflow_panel.json_path = str(jc)
+                            if hasattr(self, "project") and self.project:
+                                self.project.state.narration = narration
+                            break
+                    except Exception as ex:
+                        print(f"[MainWindow] Replan JSON auto-load notice: {ex}")
+
+        # 3. If storyboard text is found, trigger full auto-sync
+        if storyboard_text:
+            if hasattr(self, "workflow_panel"):
+                self.workflow_panel._auto_sync_storyboard()
+                scenes = self.workflow_panel.scenes
+            else:
+                from app.core.narration_workflow import parse_visual_breakdown_text, align_visuals_with_timestamps
+                items = parse_visual_breakdown_text(storyboard_text)
+                total_dur = narration.duration_seconds if narration else None
+                scenes = align_visuals_with_timestamps(items, narration, total_dur)
+
+            if scenes:
+                if hasattr(self, "project") and self.project:
+                    self.project.state.scenes = scenes
+                if hasattr(self, "prompt_grid"):
+                    self.prompt_grid.load_scenes(scenes, force=True)
+                if hasattr(self, "images_panel"):
+                    self.images_panel.scenes = scenes
+                    self.images_panel._populate_table()
+                    self.images_panel._refresh_generate_btn_label()
+                if hasattr(self, "tab4_render"):
+                    self.tab4_render.load_project_data(
+                        scenes=scenes,
+                        audio_path=getattr(self.project.state, "audio_file_path", None) if self.project else None,
+                        narration=narration
+                    )
+
+                total = len(scenes)
+                durs = [s.duration for s in scenes]
+                min_d = min(durs)
+                max_d = max(durs)
+                avg_d = sum(durs) / total if total > 0 else 0.0
+
+                if hasattr(self, "plan_summary_lbl"):
+                    self.plan_summary_lbl.setText(
+                        f"<b>{total} Storyboard Scenes Re-Planned & Synchronized</b> &nbsp;|&nbsp; "
+                        f"<span style='color: #F5F5F5;'>Pacing: {min_d:.1f}s - {max_d:.1f}s (Avg {avg_d:.1f}s)</span> &nbsp;|&nbsp; "
+                        f"<span style='color: #4CAF50; font-weight: bold;'>✓ Freshly synchronized with speech timestamps</span>"
+                    )
+
+                if hasattr(self, "approve_plan_btn"):
+                    self.approve_plan_btn.setText("✓ Approve Plan and Expand Prompts")
+                    self.approve_plan_btn.setEnabled(True)
+                    try:
+                        self.approve_plan_btn.clicked.disconnect()
+                    except Exception:
+                        pass
+                    self.approve_plan_btn.clicked.connect(self._on_approve_plan)
+
+                if hasattr(self, "replan_btn"):
+                    self.replan_btn.setEnabled(True)
+
+                self.plan_approval_banner.setVisible(True)
+                self.statusBar().showMessage(f"↺ Re-planned {total} scenes from storyboard and speech JSON.", 5000)
+                QMessageBox.information(
+                    self,
+                    "Re-Plan Complete",
+                    f"Successfully re-planned and synchronized {total} scenes!\n\n"
+                    f"Pacing: {min_d:.2f}s to {max_d:.2f}s (Average: {avg_d:.2f}s per shot).\n"
+                    "All visual beats have been re-aligned with narration timestamps. Review cards below and click 'Approve Plan and Expand Prompts'."
+                )
+                return
+
+        # If no storyboard text was found, inform user and navigate to Audio & Script tab
+        QMessageBox.warning(
+            self,
+            "Re-Plan Storyboard",
+            "No storyboard text or speech JSON found to re-plan.\n\n"
+            "Please paste your storyboard visual breakdown and load your speech.json in Step 1 (Audio & Script) first."
+        )
+        if hasattr(self, "sidebar"):
+            self.sidebar.set_current_page("audio")
 
     def _on_job_progress_updated(self, progress: ProgressInfo):
         self.progress_panel.update_progress(progress)

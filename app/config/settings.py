@@ -26,6 +26,7 @@ def get_default_workspace_dir() -> Path:
 class AppSettings(BaseModel):
     modal_api_url: str = Field(default="")
     api_key: Optional[str] = Field(default="")
+    api_keys: List[str] = Field(default_factory=list)
     auth_token: Optional[str] = Field(default="")
     default_model: str = Field(default=DEFAULT_MODEL)
     default_subject_id: str = Field(default="history")
@@ -48,12 +49,8 @@ class SettingsManager:
         base_dir = Path(__file__).resolve().parent.parent.parent
         # Prefer local repository config to prevent cross-app collision
         local_config = base_dir / "config" / "user_settings.json"
-        if local_config.exists():
-            return local_config
-        # Fallback to home dir
-        home_config = Path.home() / ".promptbeast" / "settings.json"
-        home_config.parent.mkdir(parents=True, exist_ok=True)
-        return home_config
+        local_config.parent.mkdir(parents=True, exist_ok=True)
+        return local_config
 
     @classmethod
     def load_settings(cls) -> AppSettings:
@@ -62,6 +59,18 @@ class SettingsManager:
         default_ws = str(get_default_workspace_dir().resolve())
 
         if not path.exists():
+            # Check home fallback
+            home_config = Path.home() / ".promptbeast" / "settings.json"
+            if home_config.exists():
+                try:
+                    with open(home_config, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    settings = AppSettings(**data)
+                    cls.save_settings(settings)
+                    return settings
+                except Exception:
+                    pass
+
             # Check environment variables
             env_url = os.environ.get("PROMPTBEAST_API_URL")
             env_key = os.environ.get("GROQ_API_KEY") or os.environ.get("PROMPTBEAST_API_KEY")
@@ -71,6 +80,7 @@ class SettingsManager:
                 settings.modal_api_url = env_url
             if env_key:
                 settings.api_key = env_key
+                settings.api_keys = [k.strip() for k in env_key.split(",") if k.strip()]
             if env_token:
                 settings.auth_token = env_token
             cls.save_settings(settings)
@@ -98,6 +108,32 @@ class SettingsManager:
                 if rp and Path(rp).exists() and "v2promptbeast" not in rp.lower() and str(Path(rp).resolve()).lower().startswith(base_str):
                     clean_recents.append(str(Path(rp).resolve()))
             settings.recent_projects = clean_recents
+
+            # Ensure api_key and api_keys stay in sync
+            if settings.api_key and not settings.api_keys:
+                settings.api_keys = [settings.api_key.strip()]
+            elif settings.api_keys:
+                if not settings.api_key or settings.api_key not in settings.api_keys:
+                    settings.api_key = settings.api_keys[0].strip()
+                settings.api_key = settings.api_keys[0].strip()
+
+            # Auto-discover from local groq api.txt if keys are still empty
+            if not settings.api_keys:
+                candidate_api_files = [
+                    base_dir / "groq api.txt",
+                    Path.cwd() / "groq api.txt",
+                ]
+                for caf in candidate_api_files:
+                    if caf.exists():
+                        try:
+                            with open(caf, "r", encoding="utf-8") as f:
+                                k_list = [ln.strip() for ln in f if ln.strip().startswith("gsk_")]
+                                if k_list:
+                                    settings.api_keys = k_list
+                                    settings.api_key = k_list[0]
+                                    break
+                        except Exception:
+                            pass
 
             cls.save_settings(settings)
             return settings

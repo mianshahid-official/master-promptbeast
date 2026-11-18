@@ -102,6 +102,12 @@ class GroqMultiKeyManager:
         self._current_index = 0
         self._cooldowns: Dict[str, float] = {}
 
+    def set_keys(self, keys: List[str]):
+        """Replaces the key pool with a new set of keys and resets cooldowns."""
+        self.keys = [k.strip() for k in keys if k and k.strip().startswith("gsk_")]
+        self._current_index = 0
+        self._cooldowns.clear()
+
     def mark_key_cooldown(self, key: str, wait_seconds: float):
         """Marks a key in temporary cooldown according to Groq's real retry-after."""
         self._cooldowns[key] = time.time() + max(1.0, wait_seconds)
@@ -161,12 +167,27 @@ class GroqMultiKeyManager:
                 if k.startswith("gsk_") and k not in self.keys:
                     self.keys.append(k)
 
-        # 2. Check known text files in workspace and parent folders
+        # 2. Check AppSettings / user_settings.json
+        try:
+            from app.config.settings import SettingsManager
+            cfg = SettingsManager.load_settings()
+            if cfg.api_keys:
+                for k in cfg.api_keys:
+                    k = k.strip()
+                    if k.startswith("gsk_") and k not in self.keys:
+                        self.keys.append(k)
+            if cfg.api_key and cfg.api_key.strip().startswith("gsk_") and cfg.api_key.strip() not in self.keys:
+                self.keys.append(cfg.api_key.strip())
+        except Exception:
+            pass
+
+        # 3. Check known text files in workspace and repository root
+        base_dir = Path(__file__).resolve().parent.parent.parent
         candidate_files = [
+            base_dir / "groq api.txt",
+            Path.cwd() / "groq api.txt",
             Path("groq api.txt"),
             Path("../groq api.txt"),
-            Path("d:/AntiGravity/groq api.txt"),
-            Path("d:/AntiGravity/Prompts Beast/groq api.txt"),
         ]
         for cf in candidate_files:
             if cf.exists():
@@ -233,6 +254,14 @@ class GroqEngine(BaseInferenceEngine):
     @property
     def api_keys(self) -> List[str]:
         return self.key_manager.keys
+
+    @api_keys.setter
+    def api_keys(self, new_keys: List[str]):
+        self.key_manager.set_keys(new_keys)
+
+    def set_api_keys(self, new_keys: List[str]):
+        """Sets the active pool of Groq API keys."""
+        self.key_manager.set_keys(new_keys)
 
     @property
     def current_key(self) -> str:

@@ -58,14 +58,32 @@ class SettingsProfilesPage(QWidget):
 
     def _load_groq_keys(self):
         self.raw_api_keys = []
-        groq = get_groq_engine()
-        for k in groq.api_keys:
-            if k and k.strip() and k.strip() not in self.raw_api_keys:
-                self.raw_api_keys.append(k.strip())
+        if hasattr(self.settings, "api_keys") and self.settings.api_keys:
+            for k in self.settings.api_keys:
+                if k and k.strip() and k.strip() not in self.raw_api_keys:
+                    self.raw_api_keys.append(k.strip())
         if self.settings.api_key and self.settings.api_key.strip():
             k = self.settings.api_key.strip()
             if k not in self.raw_api_keys:
                 self.raw_api_keys.append(k)
+        try:
+            groq = get_groq_engine()
+            for k in groq.api_keys:
+                if k and k.strip() and k.strip() not in self.raw_api_keys:
+                    self.raw_api_keys.append(k.strip())
+        except Exception:
+            pass
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        api_file = project_root / "groq api.txt"
+        if api_file.exists():
+            try:
+                with open(api_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith("gsk_") and line not in self.raw_api_keys:
+                            self.raw_api_keys.append(line)
+            except Exception:
+                pass
 
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
@@ -203,7 +221,7 @@ class SettingsProfilesPage(QWidget):
         key_count = len(self.raw_api_keys)
         info_lbl = QLabel(
             f"<b>Active Key Pool:</b> {key_count} Groq API keys loaded from "
-            f"<code>d:/AntiGravity/groq api.txt</code> and app settings.<br>"
+            f"<code>groq api.txt</code> and app settings.<br>"
             "Keys are rotated round-robin automatically with instant failover on rate limits (429)."
         )
         info_lbl.setStyleSheet("color: #A0A0A0; font-size: 11px; line-height: 1.4;")
@@ -386,23 +404,27 @@ class SettingsProfilesPage(QWidget):
 
         # 3. Update Groq Keys
         lines = [ln.strip() for ln in self.keys_edit.toPlainText().splitlines() if ln.strip()]
-        if lines:
-            self.settings.api_key = lines[0]
-            groq = get_groq_engine()
-            groq.api_keys = lines
+        self.settings.api_keys = lines
+        self.settings.api_key = lines[0] if lines else ""
 
-            # Also persist directly to local groq api.txt
-            try:
-                base_dir = Path(__file__).resolve().parent.parent.parent.parent
-                api_file = base_dir / "groq api.txt"
-                with open(api_file, "w", encoding="utf-8") as f:
-                    f.write("\n".join(lines) + "\n")
-            except Exception as ex:
-                print(f"[Settings] groq api.txt write notice: {ex}")
+        try:
+            groq = get_groq_engine()
+            groq.set_api_keys(lines)
+        except Exception as ex:
+            print(f"[Settings] groq engine set_api_keys notice: {ex}")
+
+        # Also persist directly to local groq api.txt in project root
+        try:
+            base_dir = Path(__file__).resolve().parent.parent.parent.parent
+            api_file = base_dir / "groq api.txt"
+            with open(api_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + ("\n" if lines else ""))
+        except Exception as ex:
+            print(f"[Settings] groq api.txt write notice: {ex}")
 
         SettingsManager.save_settings(self.settings)
         self.settings_saved.emit(self.settings)
-        QMessageBox.information(self, "Settings Saved", "Studio settings and API keys updated successfully!")
+        QMessageBox.information(self, "Settings Saved", f"Studio settings and {len(lines)} API key(s) updated successfully!")
 
     def _on_delete_incomplete_projects(self):
         """

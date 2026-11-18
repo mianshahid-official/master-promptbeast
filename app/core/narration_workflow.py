@@ -201,6 +201,30 @@ def import_script_json(file_path_or_str: str) -> JSONImportResult:
 # STEP 2: NARRATION & VISUAL IDEAS PARSING AND ALIGNMENT
 # =============================================================================
 
+NUMBER_WORDS: Dict[str, str] = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+    "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20",
+    "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70",
+    "eighty": "80", "ninety": "90", "hundred": "100", "thousand": "1000",
+}
+
+def clean_alignment_tokens(text: str) -> List[str]:
+    """Extracts lowercase tokens with punctuation removed and number words normalized to digits."""
+    if not text:
+        return []
+    t = text.lower()
+    t = re.sub(r"[^\w\s]", " ", t)
+    tokens: List[str] = []
+    for tok in t.split():
+        if tok in NUMBER_WORDS:
+            tokens.append(NUMBER_WORDS[tok])
+        else:
+            tokens.append(tok)
+    return tokens
+
+
 def normalize_text_token(t: str) -> str:
     """Normalizes number words and removes punctuation for robust speech-to-script alignment."""
     t = t.lower()
@@ -282,11 +306,12 @@ def align_visuals_with_timestamps(
 ) -> List[VisualScene]:
     """
     Combines user-supplied visual breakdown with exact word-level timestamps from narration.
-    Uses monotonic anchor-based sequence alignment with prefix matching and gap interpolation.
+    Uses monotonic anchor-based sequence alignment with multi-token sequence scoring,
+    sub-clause fallback, gap interpolation, and cluster-based proportional timeline pacing.
     Guarantees:
       - 100% of scenes fit smoothly within [0, total_audio_duration].
       - No runaway time overshoot beyond audio end.
-      - Exact synchronization for matched beats and proportional placement for gap beats.
+      - Exact synchronization for matched beats, proportional pacing for sub-clauses, and smooth gap interpolation.
     """
     scenes: List[VisualScene] = []
     if not visual_items:
@@ -298,141 +323,160 @@ def align_visuals_with_timestamps(
     if narration and narration.words:
         words = narration.words
         num_words = len(words)
-        speech_norm = [normalize_text_token(w.word) for w in words]
+        speech_toks = [clean_alignment_tokens(w.word)[0] if clean_alignment_tokens(w.word) else normalize_text_token(w.word) for w in words]
 
         matched_ranges: List[Optional[Tuple[int, int, float]]] = [None] * num_items
-        last_end_w = 0
-        unmatched_gap = 0
+        last_matched_end = 0
 
-        # Pass 1: Find monotonic high-confidence anchors
+        # Pass 1: Monotonic high-accuracy matching with sub-clause clustering detection
         for i in range(num_items):
-            item = visual_items[i]
-            v_words = item.get("words", "")
-            v_norm = normalize_text_token(v_words).split()
-
-            if not v_norm:
-                unmatched_gap += 1
+            it = visual_items[i]
+            v_clean = clean_alignment_tokens(it.get("words", ""))
+            if not v_clean:
                 continue
 
-            target_len = max(1, len(v_norm))
-            v_set = set(v_norm)
+            t_len = len(v_clean)
+            v_set = set(v_clean)
 
-            search_start = max(0, last_end_w - 5)
-            # Elastic search window expands if previous items were unmatched
-            search_end = min(num_words, search_start + 140 + (unmatched_gap * 30))
+            # Sub-clause check: if consecutive items cover overlapping/sub-sentence parts
+            if i > 0 and matched_ranges[i - 1] is not None:
+                prev_s, prev_e, _ = matched_ranges[i - 1]
+                cand_sub = speech_toks[prev_s:min(num_words, prev_e + 20)]
+                if any(tok in cand_sub for tok in v_clean[:2]):
+                    search_min = prev_s
+                else:
+                    search_min = max(0, prev_e - 2)
+            else:
+                search_min = max(0, last_matched_end - 4)
 
-            best_w_start = -1
-            best_w_end = -1
+            search_max = min(num_words, search_min + 140)
+
+            best_s = -1
+            best_e = -1
             best_score = 0.0
 
-            # 1. Prefix match (2 or 3 tokens)
-            p_len = min(3, len(v_norm))
-            if p_len >= 2:
-                p_slice = v_norm[:p_len]
-                for s in range(search_start, search_end - p_len + 1):
-                    if speech_norm[s:s + p_len] == p_slice:
-                        best_w_start = s
-                        best_w_end = min(num_words - 1, s + target_len - 1)
-                        best_score = 1.0
+            for s in range(search_min, search_max):
+                cand = speech_toks[s:s + t_len]
+                if not cand:
+                    continue
+
+                if cand == v_clean:
+                    best_s = s
+                    best_e = s + t_len - 1
+                    best_score = 1.0
+                    break
+
+                matches = sum(1 for a, b in zip(v_clean, cand) if a == b)
+                pos_score = matches / max(1, t_len)
+                set_score = len(v_set & set(cand)) / max(1, len(v_set))
+                combined_score = 0.6 * pos_score + 0.4 * set_score
+
+                if cand[0] == v_clean[0]:
+                    combined_score += 0.15
+                if len(cand) == len(v_clean) and cand[-1] == v_clean[-1]:
+                    combined_score += 0.15
+
+                if combined_score > best_score and combined_score >= 0.45:
+                    best_score = combined_score
+                    best_s = s
+                    best_e = min(num_words - 1, s + t_len - 1)
+                    if combined_score >= 0.85:
                         break
 
-            # 2. Token overlap fallback if prefix didn't match
-            if best_score < 0.6:
-                for s in range(search_start, search_end):
-                    cand = speech_norm[s:s + target_len]
-                    if not cand:
-                        continue
-                    sc = len(v_set & set(cand)) / max(1, len(v_set))
-                    if sc > best_score and sc >= 0.35:
-                        best_score = sc
-                        best_w_start = s
-                        best_w_end = min(num_words - 1, s + target_len - 1)
-                        if sc >= 0.70:
-                            break
+            if best_s != -1:
+                matched_ranges[i] = (best_s, best_e, best_score)
+                last_matched_end = max(last_matched_end, best_e + 1)
 
-            if best_w_start != -1 and best_score >= 0.35:
-                matched_ranges[i] = (best_w_start, best_w_end, best_score)
-                last_end_w = best_w_end + 1
-                unmatched_gap = 0
-            else:
-                unmatched_gap += 1
-
-        # Pass 2: Build initial timings from matched anchors
-        initial_timings: List[Tuple[Optional[float], Optional[float], bool, int, int]] = []
+        # Pass 2: Extract initial timestamps
+        raw_timings: List[Tuple[Optional[float], Optional[float], bool, int, int]] = []
         for i in range(num_items):
-            if matched_ranges[i] is not None:
-                ws, we, _ = matched_ranges[i]
-                ws = max(0, min(ws, num_words - 1))
-                we = max(ws, min(we, num_words - 1))
-                st = words[ws].start
-                et = words[we].end
+            m = matched_ranges[i]
+            if m:
+                st = words[m[0]].start
+                et = words[m[1]].end
                 if et <= st:
-                    et = st + 1.5
-                initial_timings.append((st, et, True, ws, we))
+                    et = st + 1.2
+                raw_timings.append((st, et, True, m[0], m[1]))
             else:
-                initial_timings.append((None, None, False, -1, -1))
+                raw_timings.append((None, None, False, -1, -1))
 
-        # Pass 3: Proportional interpolation for unmatched gap scenes
-        final_timings = list(initial_timings)
+        # Pass 3: Gap interpolation for unmatched scenes
         i = 0
         while i < num_items:
-            if not final_timings[i][2]:
-                block_start = i
-                while i < num_items and not final_timings[i][2]:
+            if not raw_timings[i][2]:
+                b_start = i
+                while i < num_items and not raw_timings[i][2]:
                     i += 1
-                block_end = i  # exclusive
-
-                prev_time = final_timings[block_start - 1][1] if block_start > 0 else 0.0
-                next_time = final_timings[block_end][0] if block_end < num_items else total_dur
-
-                gap_dur = max(0.8 * (block_end - block_start), next_time - prev_time)
-                item_dur = gap_dur / (block_end - block_start)
-
-                for k in range(block_start, block_end):
-                    st = prev_time + (k - block_start) * item_dur
-                    et = st + item_dur
-                    final_timings[k] = (st, et, False, -1, -1)
+                b_end = i
+                prev_t = raw_timings[b_start - 1][1] if b_start > 0 else 0.0
+                next_t = raw_timings[b_end][0] if b_end < num_items else total_dur
+                gap_dur = max(0.8 * (b_end - b_start), next_t - prev_t)
+                step = gap_dur / (b_end - b_start)
+                for k in range(b_start, b_end):
+                    st = prev_t + (k - b_start) * step
+                    et = st + step
+                    raw_timings[k] = (st, et, False, -1, -1)
             else:
                 i += 1
 
-        # Pass 4: Strictly monotonic, non-overlapping assembly bounded by audio duration
+        # Pass 4: Strictly monotonic, non-overlapping assembly with sub-clause cluster distribution
         cur_time = 0.0
-        for idx in range(num_items):
-            item = visual_items[idx]
-            s_num = item.get("id") or str(idx + 1)
-            try:
-                s_id = f"{int(s_num):03d}"
-            except ValueError:
-                s_id = f"{idx + 1:03d}"
+        i = 0
+        while i < num_items:
+            st_val, et_val, matched, ws, we = raw_timings[i]
 
-            v_words = item.get("words", "")
-            v_vis = item.get("visual_idea", "")
+            # Detect cluster of overlapping or sub-clause scenes
+            c_start = i
+            c_min_start = st_val if st_val is not None else cur_time
+            c_max_end = et_val if et_val is not None else (c_min_start + 2.0)
 
-            st_val, et_val, matched, ws, we = final_timings[idx]
-            start_t = max(cur_time, st_val if st_val is not None else cur_time)
-            end_t = max(start_t + 0.8, et_val if et_val is not None else start_t + 2.0)
+            while i + 1 < num_items and raw_timings[i + 1][0] is not None and raw_timings[i + 1][0] < c_max_end - 0.2:
+                i += 1
+                if raw_timings[i][1] is not None:
+                    c_max_end = max(c_max_end, raw_timings[i][1])
+            c_end = i + 1
 
-            # Cap to audio duration on final scene
-            if idx == num_items - 1:
-                end_t = max(start_t + 1.2, total_dur)
+            cluster_size = c_end - c_start
+            cluster_start_t = max(cur_time, c_min_start)
+            cluster_end_t = max(cluster_start_t + cluster_size * 0.8, c_max_end)
 
-            dur = round(float(end_t - start_t), 2)
-            cur_time = end_t
+            if c_end == num_items:
+                cluster_end_t = max(cluster_start_t + cluster_size * 0.8, total_dur)
 
-            scenes.append(VisualScene(
-                scene_id=s_id,
-                index=idx + 1,
-                start=round(float(start_t), 2),
-                end=round(float(end_t), 2),
-                duration=dur,
-                narration_excerpt=v_words,
-                visual_subject=v_vis,
-                visual_idea=v_vis,
-                prompt="",
-                generation_status="pending",
-                start_word_index=ws if ws >= 0 else None,
-                end_word_index=we if we >= 0 else None
-            ))
+            cluster_dur = cluster_end_t - cluster_start_t
+            slice_dur = cluster_dur / cluster_size
+
+            for idx in range(c_start, c_end):
+                item = visual_items[idx]
+                s_num = item.get("id") or str(idx + 1)
+                try:
+                    s_id = f"{int(s_num):03d}"
+                except ValueError:
+                    s_id = f"{idx + 1:03d}"
+
+                s_start = cluster_start_t + (idx - c_start) * slice_dur
+                s_end = s_start + slice_dur
+                if idx == num_items - 1:
+                    s_end = max(s_start + 1.0, total_dur)
+
+                dur = round(float(s_end - s_start), 2)
+                scenes.append(VisualScene(
+                    scene_id=s_id,
+                    index=idx + 1,
+                    start=round(float(s_start), 2),
+                    end=round(float(s_end), 2),
+                    duration=dur,
+                    narration_excerpt=item.get("words", ""),
+                    visual_subject=item.get("visual_idea", ""),
+                    visual_idea=item.get("visual_idea", ""),
+                    prompt="",
+                    generation_status="pending",
+                    start_word_index=raw_timings[idx][3] if raw_timings[idx][3] >= 0 else None,
+                    end_word_index=raw_timings[idx][4] if raw_timings[idx][4] >= 0 else None,
+                ))
+                cur_time = s_end
+
+            i += 1
 
     else:
         # Fallback: estimate timings proportionally
