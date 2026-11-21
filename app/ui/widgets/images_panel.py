@@ -1292,6 +1292,48 @@ class ImagesPanel(QWidget):
         scenes: List[VisualScene] = []
         self.thumbnail_image_path = None
 
+        # Check if existing scenes have dummy 3.5s durations
+        has_dummy_durations = bool(
+            existing_scenes
+            and len(existing_scenes) > 1
+            and all(abs(s.duration - 3.5) < 0.01 for s in existing_scenes[:min(5, len(existing_scenes))])
+        )
+
+        # Auto-discover narration / timestamps if missing or if scenes were stuck at dummy 3.5s
+        if not self.narration or has_dummy_durations:
+            proj_dir = self._project_dir or (Path(self.audio_path).parent if self.audio_path else None)
+            if proj_dir and proj_dir.exists():
+                cands = [
+                    proj_dir / "narration_timestamps.json",
+                    proj_dir / "speech.json",
+                ]
+                for c in cands:
+                    if c.exists():
+                        from app.core.narration_workflow import import_script_json
+                        res = import_script_json(str(c))
+                        if res.success and res.narration:
+                            self.narration = res.narration
+                            duration = self.narration.duration_seconds
+                            break
+
+        # If we have narration timestamps and existing scenes had dummy 3.5s durations, re-align them!
+        if has_dummy_durations and self.narration and self.narration.words:
+            raw_items = []
+            for sc in existing_scenes:
+                raw_items.append({
+                    "id": sc.scene_id,
+                    "words": sc.narration_excerpt or "",
+                    "visual_idea": sc.visual_subject or sc.prompt or ""
+                })
+            from app.core.narration_workflow import align_visuals_with_timestamps
+            realigned = align_visuals_with_timestamps(raw_items, self.narration, duration)
+            if realigned:
+                for old_s, new_s in zip(existing_scenes, realigned):
+                    new_s.prompt = old_s.prompt
+                    new_s.visual_subject = old_s.visual_subject
+                    new_s.visual_idea = old_s.visual_idea
+                existing_scenes = realigned
+
         # Authoritative 1-to-1 sync: Use AssetManager to bind images by exact scene number
         if existing_scenes and self.images_folder:
             from app.core.asset_manager import AssetManager

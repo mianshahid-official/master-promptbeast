@@ -1928,7 +1928,33 @@ class MainWindow(QMainWindow):
         self.pref_dur_spin.setValue(proj.config.preferred_duration)
         self.max_dur_spin.setValue(proj.config.max_duration)
 
-        # 4. Populate Scenes in Tab 2, Tab 3, Tab 4 and Scene Sync
+        # 4. Heal dummy 3.5s scenes if narration/timestamps exist
+        if proj.state.scenes and len(proj.state.scenes) > 1:
+            has_dummy = all(abs(s.duration - 3.5) < 0.01 for s in proj.state.scenes[:min(5, len(proj.state.scenes))])
+            if has_dummy:
+                narr = proj.state.narration
+                if not narr and proj.project_dir:
+                    p_dir = Path(proj.project_dir)
+                    for c in [p_dir / "narration_timestamps.json", p_dir / "speech.json"]:
+                        if c.exists():
+                            from app.core.narration_workflow import import_script_json
+                            res = import_script_json(str(c))
+                            if res.success and res.narration:
+                                narr = res.narration
+                                proj.state.narration = narr
+                                break
+                if narr and narr.words:
+                    from app.core.narration_workflow import align_visuals_with_timestamps
+                    raw_items = [{"id": s.scene_id, "words": s.narration_excerpt or "", "visual_idea": s.visual_subject or s.prompt or ""} for s in proj.state.scenes]
+                    realigned = align_visuals_with_timestamps(raw_items, narr, narr.duration_seconds)
+                    if realigned:
+                        for old_s, new_s in zip(proj.state.scenes, realigned):
+                            new_s.prompt = old_s.prompt
+                            new_s.visual_subject = old_s.visual_subject
+                            new_s.visual_idea = old_s.visual_idea
+                        proj.state.scenes = realigned
+
+        # Populate Scenes in Tab 2, Tab 3, Tab 4 and Scene Sync
         self._refresh_scenes_ui(proj.state.scenes)
         self.tab3_images.load_scenes(proj.state.scenes, proj.state.images_folder_path)
         self.tab4_render.load_project_data(

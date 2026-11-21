@@ -615,6 +615,10 @@ class NarrationWorkflowPanel(QWidget):
 
         self.story_script_imported.emit(self.story_text, self.narration)
 
+        # Re-synchronize storyboard if visual ideas were already pasted
+        if self.txt_visual_ideas.toPlainText().strip():
+            self._auto_sync_storyboard()
+
     def _on_browse_audio(self):
         start_dir = str(Path("audio and files").resolve()) if Path("audio and files").exists() else "."
         path, _ = QFileDialog.getOpenFileName(
@@ -671,6 +675,22 @@ class NarrationWorkflowPanel(QWidget):
             self.lbl_align_stats.setStyleSheet("color: #A0A0A0; font-size: 11px; font-weight: 600; margin-left: 10px; background: transparent; border: none;")
             return
 
+        # Auto-discover narration if missing
+        if not self.narration:
+            cands = []
+            if hasattr(self, "json_path") and self.json_path and Path(self.json_path).exists():
+                cands.append(Path(self.json_path))
+            if hasattr(self, "audio_path") and self.audio_path:
+                cands.append(Path(self.audio_path).parent / "speech.json")
+                cands.append(Path(self.audio_path).parent / "narration_timestamps.json")
+            for c in cands:
+                if c.exists():
+                    res = import_script_json(str(c))
+                    if res.success and res.narration:
+                        self.narration = res.narration
+                        self.json_path = str(c)
+                        break
+
         total_audio_dur = self.narration.duration_seconds if self.narration else None
         try:
             self.scenes = align_visuals_with_timestamps(
@@ -706,6 +726,14 @@ class NarrationWorkflowPanel(QWidget):
         )
         if not path:
             return
+
+        # Auto-discover speech.json in the same directory if narration is not loaded
+        if not self.narration:
+            parent_dir = Path(path).parent
+            for sc in [parent_dir / "speech.json", parent_dir / "narration_timestamps.json"]:
+                if sc.exists():
+                    self.load_json_file(str(sc))
+                    break
 
         try:
             content = Path(path).read_text(encoding="utf-8")
@@ -992,7 +1020,8 @@ class NarrationWorkflowPanel(QWidget):
     def _on_proceed_to_studio(self):
         """Validates alignment, synchronizes state, and navigates to Studio page for approval."""
         raw_ideas = self.txt_visual_ideas.toPlainText().strip()
-        if raw_ideas and not self.scenes:
+        has_dummy_durations = bool(self.scenes and len(self.scenes) > 1 and all(abs(s.duration - 3.5) < 0.01 for s in self.scenes[:min(5, len(self.scenes))]))
+        if raw_ideas and (not self.scenes or (self.narration and has_dummy_durations)):
             self._auto_sync_storyboard()
 
         style_id = self.style_matrix.current_style_id()
