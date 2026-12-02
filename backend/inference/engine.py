@@ -75,6 +75,18 @@ class BaseInferenceEngine(ABC):
                 pass
 
         # Truncation recovery: if the LLM output was truncated mid-JSON, recover all completed elements
+        if first_bracket != -1 and (first_brace == -1 or first_bracket < first_brace):
+            matches = list(re.finditer(r"\}\s*,?", cleaned))
+            if matches:
+                for m in reversed(matches[-10:]):
+                    candidate = cleaned[first_bracket:m.end()].rstrip(", \t\r\n")
+                    try:
+                        arr = json.loads(candidate + "]")
+                        if isinstance(arr, list) and arr:
+                            return {"items": arr}
+                    except json.JSONDecodeError:
+                        pass
+
         if first_brace != -1:
             matches = list(re.finditer(r"\}\s*,?", cleaned))
             if matches:
@@ -388,6 +400,29 @@ class GroqInferenceEngine(BaseInferenceEngine):
             model=self.model_name,
             temperature=temp,
             max_tokens=max_tok
+        )
+
+
+class GeminiInferenceEngine(BaseInferenceEngine):
+    """High-context inference engine routing large requests (Bibles & Storyboards) through Gemini's key pool."""
+
+    def __init__(self, model_name: Optional[str] = None):
+        from app.ai.gemini_engine import get_gemini_engine
+        self.gemini = get_gemini_engine()
+        self.model_name = model_name
+
+    def current_effective_max_tokens(self, baseline: int = 8192) -> int:
+        return max(baseline, 8192)
+
+    def generate_text(self, prompt: str, system_prompt: Optional[str] = None, temperature: Optional[float] = None, max_tokens: Optional[int] = None) -> str:
+        temp = temperature if temperature is not None else 0.3
+        max_tok = max_tokens if max_tokens is not None else 8192
+        return self.gemini.generate_text(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            model=self.model_name,
+            temperature=temp,
+            max_tokens=max_tok,
         )
 
 

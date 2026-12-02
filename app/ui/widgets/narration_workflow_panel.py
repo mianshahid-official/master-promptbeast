@@ -43,7 +43,7 @@ from app.core.narration_workflow import (
     parse_custom_bible_text,
 )
 from app.core.bible_manager import BibleManager
-from app.ai.narration_worker import BatchPromptGenerationWorker
+from app.ai.narration_worker import BatchPromptGenerationWorker, BiblesAndStoryboardWorker
 from app.ui.widgets.style_thumbnail_matrix import StyleThumbnailMatrix
 from app.presets.loader import PresetManager
 
@@ -181,6 +181,11 @@ class NarrationWorkflowPanel(QWidget):
         self._auto_sync_timer.timeout.connect(self._auto_sync_storyboard)
 
         self._prompt_worker: Optional[BatchPromptGenerationWorker] = None
+        self._bibles_sb_worker: Optional[BiblesAndStoryboardWorker] = None
+        self._suppress_auto_sync: bool = False
+        self.project_dir: Optional[str] = None
+        self.subject_id: str = "history"
+        self.model_name: str = "qwen/qwen3.8-27b"
 
         self._init_ui()
 
@@ -194,65 +199,46 @@ class NarrationWorkflowPanel(QWidget):
         main_layout.setSpacing(14)
 
         # ---------------------------------------------------------------------
-        # STEP 1: IMPORT SCRIPT JSON & AUDIO
+        # STEP 1: PROJECT ASSETS FOLDER (SCRIPT + SPEECH.JSON + AUDIO)
         # ---------------------------------------------------------------------
-        step1_box, s1_lay = self._create_card("🎙️ STEP 1: Import Script JSON & Audio File")
+        step1_box, s1_lay = self._create_card("🎙️ STEP 1: Select Project Assets Folder (Script + speech.json + Audio)")
         s1_lay.setSpacing(8)
 
-        # File actions row
+        # Single Folder Picker Row
         f_row = QHBoxLayout()
         f_row.setSpacing(10)
 
-        self.btn_browse_json = QPushButton("📁 Import Script JSON (speech.json)...")
-        self.btn_browse_json.setFixedHeight(36)
-        self.btn_browse_json.setCursor(Qt.PointingHandCursor)
-        self.btn_browse_json.setStyleSheet("""
+        self.btn_browse_folder = QPushButton("📁 Select Project Assets Folder...")
+        self.btn_browse_folder.setFixedHeight(38)
+        self.btn_browse_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_browse_folder.setStyleSheet("""
             QPushButton {
                 background-color: #222222;
                 color: #F5F5F5;
                 font-weight: 700;
                 font-size: 12px;
-                border: 1px solid #333333;
+                border: 1px solid #E53935;
                 border-radius: 6px;
-                padding: 0 16px;
+                padding: 0 18px;
             }
             QPushButton:hover {
-                background-color: #292929;
-                border-color: #E53935;
+                background-color: #E53935;
                 color: #FFFFFF;
             }
         """)
-        self.btn_browse_json.clicked.connect(self._on_browse_json)
-        f_row.addWidget(self.btn_browse_json)
+        self.btn_browse_folder.clicked.connect(self._on_browse_assets_folder)
+        f_row.addWidget(self.btn_browse_folder)
 
-        self.btn_browse_audio = QPushButton("🎵 Select Audio File (speech.mp3)...")
-        self.btn_browse_audio.setFixedHeight(36)
-        self.btn_browse_audio.setCursor(Qt.PointingHandCursor)
-        self.btn_browse_audio.setStyleSheet("""
-            QPushButton {
-                background-color: #222222;
-                color: #F5F5F5;
-                font-weight: 700;
-                font-size: 12px;
-                border: 1px solid #333333;
-                border-radius: 6px;
-                padding: 0 16px;
-            }
-            QPushButton:hover {
-                background-color: #292929;
-                border-color: #E53935;
-                color: #FFFFFF;
-            }
-        """)
-        self.btn_browse_audio.clicked.connect(self._on_browse_audio)
-        f_row.addWidget(self.btn_browse_audio)
+        s1_hint = QLabel("Automatically loads script (.txt), speech.json, and audio (.mp3/.wav) — skips .srt files.")
+        s1_hint.setStyleSheet("color: #A0A0A0; font-size: 11px; background: transparent; border: none;")
+        f_row.addWidget(s1_hint)
 
         f_row.addStretch()
         s1_lay.addLayout(f_row)
 
         # Status row
         status_row = QHBoxLayout()
-        self.lbl_json_status = QLabel("JSON: No script file loaded.")
+        self.lbl_json_status = QLabel("Script / JSON: No folder selected.")
         self.lbl_json_status.setStyleSheet("color: #707070; font-size: 11px; background: transparent; border: none;")
         status_row.addWidget(self.lbl_json_status)
 
@@ -266,22 +252,24 @@ class NarrationWorkflowPanel(QWidget):
         main_layout.addWidget(step1_box)
 
         # ---------------------------------------------------------------------
-        # STEP 2: NARRATION & VISUAL IDEAS INPUT
+        # STEP 2: FULL STORY SCRIPT INPUT
         # ---------------------------------------------------------------------
-        step2_box, s2_lay = self._create_card("📝 STEP 2: Narration & Visual Ideas Breakdown")
+        step2_box, s2_lay = self._create_card("📝 STEP 2: Full Story Script")
         s2_lay.setSpacing(8)
 
-        s2_desc = QLabel("Paste script narration lines, corresponding visual ideas (e.g. Visual 1 Words: ... Visual: ...), scene descriptions, or creative instructions:")
+        s2_desc = QLabel(
+            "Paste your full story script below (or load a .txt file in Step 1). "
+            "Then select your Visual Style in Step 3 and click 'Generate Bibles & Storyboard'."
+        )
+        s2_desc.setWordWrap(True)
         s2_desc.setStyleSheet("color: #A0A0A0; font-size: 11px; background: transparent; border: none;")
         s2_lay.addWidget(s2_desc)
 
-        self.txt_visual_ideas = QPlainTextEdit()
-        self.txt_visual_ideas.setMinimumHeight(140)
-        self.txt_visual_ideas.setMaximumHeight(260)
-        self.txt_visual_ideas.setPlaceholderText(
-            "Visual 1 Words: ... Visual: ...\n\nVisual 2 Words: ... Visual: ...\n\nVisual 3 Words: ... Visual: ..."
-        )
-        self.txt_visual_ideas.setStyleSheet("""
+        self.txt_story_script = QPlainTextEdit()
+        self.txt_story_script.setMinimumHeight(130)
+        self.txt_story_script.setMaximumHeight(240)
+        self.txt_story_script.setPlaceholderText("Paste your full story script here...")
+        self.txt_story_script.setStyleSheet("""
             QPlainTextEdit {
                 background-color: #141414;
                 color: #F5F5F5;
@@ -296,52 +284,126 @@ class NarrationWorkflowPanel(QWidget):
                 background-color: #181818;
             }
         """)
-        self.txt_visual_ideas.textChanged.connect(self._on_visual_ideas_text_changed)
-        s2_lay.addWidget(self.txt_visual_ideas)
+        self.txt_story_script.textChanged.connect(self._on_story_script_text_changed)
+        s2_lay.addWidget(self.txt_story_script)
 
-        # Alignment Action Row (Automatic live sync on paste, manual file loader retained)
-        align_row = QHBoxLayout()
-        self.btn_load_storyboard = QPushButton("📑 Load Storyboard File...")
-        self.btn_load_storyboard.setFixedHeight(34)
-        self.btn_load_storyboard.setCursor(Qt.PointingHandCursor)
-        self.btn_load_storyboard.setStyleSheet("""
-            QPushButton {
-                background-color: #222222;
-                color: #F5F5F5;
-                font-weight: 700;
-                font-size: 12px;
-                border: 1px solid #333333;
-                border-radius: 6px;
-                padding: 0 14px;
-            }
-            QPushButton:hover {
-                background-color: #292929;
-                border-color: #E53935;
-                color: #FFFFFF;
-            }
-        """)
-        self.btn_load_storyboard.clicked.connect(self._on_load_storyboard_dialog)
-        align_row.addWidget(self.btn_load_storyboard)
-
-        # Hidden for backward compatibility; auto-sync handles parsing live
-        self.btn_align_visuals = QPushButton("⚡ Parse & Synchronize")
-        self.btn_align_visuals.setVisible(False)
-        self.btn_align_visuals.clicked.connect(self._on_align_visuals)
-
-        self.lbl_align_stats = QLabel("0 visual beats aligned.")
-        self.lbl_align_stats.setStyleSheet("color: #A0A0A0; font-size: 11px; font-weight: 600; margin-left: 10px; background: transparent; border: none;")
-        align_row.addWidget(self.lbl_align_stats)
-
-        align_row.addStretch()
-        s2_lay.addLayout(align_row)
+        self.lbl_script_stats = QLabel("0 words")
+        self.lbl_script_stats.setStyleSheet("color: #707070; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        s2_lay.addWidget(self.lbl_script_stats)
 
         main_layout.addWidget(step2_box)
 
         # ---------------------------------------------------------------------
-        # STEP 3: USER-PROVIDED PRODUCTION BIBLES (FLEXIBLE BULK / SINGLE)
+        # STEP 3: VISUAL STYLE & GENERATE BIBLES + STORYBOARD
         # ---------------------------------------------------------------------
-        step3_box, s3_lay = self._create_card("📖 STEP 3: User Production Bibles & Context (Flexible Bulk / Single)")
+        step3_style_box, s3_style_lay = self._create_card("🎨 STEP 3: Select Visual Style & Generate Bibles + Storyboard")
+        s3_style_lay.setSpacing(10)
+
+        self.style_matrix = StyleThumbnailMatrix(self)
+        self.style_matrix.style_selected.connect(self._on_style_selected)
+        s3_style_lay.addWidget(self.style_matrix)
+
+        gen_btn_row = QHBoxLayout()
+        gen_btn_row.setSpacing(10)
+
+        self.btn_generate_bibles_storyboard = QPushButton("⚡ Generate Bibles & Storyboard")
+        self.btn_generate_bibles_storyboard.setFixedHeight(42)
+        self.btn_generate_bibles_storyboard.setCursor(Qt.PointingHandCursor)
+        self.btn_generate_bibles_storyboard.setStyleSheet("""
+            QPushButton {
+                background-color: #E53935;
+                color: #FFFFFF;
+                font-weight: 800;
+                font-size: 13px;
+                border-radius: 8px;
+                border: 1px solid #FF4B4B;
+                padding: 0 22px;
+            }
+            QPushButton:hover {
+                background-color: #FF4B4B;
+                border-color: #FF7070;
+            }
+            QPushButton:pressed {
+                background-color: #B71C1C;
+            }
+            QPushButton:disabled {
+                background-color: #242424;
+                color: #666666;
+                border: 1px solid #333333;
+            }
+        """)
+        self.btn_generate_bibles_storyboard.clicked.connect(self._on_generate_bibles_and_storyboard)
+        gen_btn_row.addWidget(self.btn_generate_bibles_storyboard, 1)
+
+        self.btn_stop_bibles_storyboard = QPushButton("■ Stop")
+        self.btn_stop_bibles_storyboard.setFixedHeight(42)
+        self.btn_stop_bibles_storyboard.setFixedWidth(100)
+        self.btn_stop_bibles_storyboard.setEnabled(False)
+        self.btn_stop_bibles_storyboard.setCursor(Qt.PointingHandCursor)
+        self.btn_stop_bibles_storyboard.setStyleSheet("""
+            QPushButton {
+                background: rgba(255, 100, 124, 0.16);
+                color: #FF647C;
+                font-weight: 700;
+                font-size: 12px;
+                border-radius: 8px;
+                border: 1px solid rgba(255, 100, 124, 0.45);
+            }
+            QPushButton:hover {
+                background: rgba(255, 100, 124, 0.30);
+                color: #FFFFFF;
+            }
+            QPushButton:disabled {
+                background-color: #1D1D1D;
+                color: #555555;
+                border: 1px solid #2A2A2A;
+            }
+        """)
+        self.btn_stop_bibles_storyboard.clicked.connect(self._on_stop_bibles_and_storyboard)
+        gen_btn_row.addWidget(self.btn_stop_bibles_storyboard)
+        s3_style_lay.addLayout(gen_btn_row)
+
+        # Real-time Progress Bar + Status Label
+        self.gen_progress_bar = QProgressBar()
+        self.gen_progress_bar.setRange(0, 100)
+        self.gen_progress_bar.setValue(0)
+        self.gen_progress_bar.setFixedHeight(16)
+        self.gen_progress_bar.setVisible(False)
+        self.gen_progress_bar.setStyleSheet("""
+            QProgressBar {
+                background-color: #141414;
+                border: 1px solid #333333;
+                border-radius: 6px;
+                text-align: center;
+                color: #FFFFFF;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            QProgressBar::chunk {
+                background-color: #E53935;
+                border-radius: 5px;
+            }
+        """)
+        s3_style_lay.addWidget(self.gen_progress_bar)
+
+        self.lbl_gen_status = QLabel("")
+        self.lbl_gen_status.setVisible(False)
+        self.lbl_gen_status.setWordWrap(True)
+        self.lbl_gen_status.setStyleSheet("color: #A0A0A0; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        s3_style_lay.addWidget(self.lbl_gen_status)
+
+        main_layout.addWidget(step3_style_box)
+
+        # ---------------------------------------------------------------------
+        # STEP 4: PRODUCTION BIBLES (AUTO-POPULATED — EDITABLE)
+        # ---------------------------------------------------------------------
+        step3_box, s3_lay = self._create_card("📖 STEP 4: Production Bibles (Auto-Populated — Editable)")
         s3_lay.setSpacing(8)
+
+        s3_note = QLabel("Populated automatically when you click 'Generate Bibles & Storyboard', or load/paste a custom bible below.")
+        s3_note.setWordWrap(True)
+        s3_note.setStyleSheet("color: #A0A0A0; font-size: 11px; background: transparent; border: none;")
+        s3_lay.addWidget(s3_note)
 
         b_hdr = QHBoxLayout()
         b_hdr.setSpacing(10)
@@ -494,22 +556,85 @@ class NarrationWorkflowPanel(QWidget):
         main_layout.addWidget(step3_box)
 
         # ---------------------------------------------------------------------
-        # STEP 4: VISUAL STYLE PRESETS
+        # STEP 5: STORYBOARD (AUTO-POPULATED — EDITABLE)
         # ---------------------------------------------------------------------
-        step4_box, s4_lay = self._create_card("🎨 STEP 4: Visual Art Style Presets")
-        s4_lay.setSpacing(10)
+        step5_sb_box, s5_sb_lay = self._create_card("🎬 STEP 5: Storyboard (Auto-Populated — Editable)")
+        s5_sb_lay.setSpacing(8)
 
-        # Visual Style Matrix (Only the 4 curated cards)
-        self.style_matrix = StyleThumbnailMatrix(self)
-        self.style_matrix.style_selected.connect(self._on_style_selected)
-        s4_lay.addWidget(self.style_matrix)
+        s5_sb_desc = QLabel(
+            "Populated automatically with time-aligned visual scenes after Bibles are generated "
+            "(or paste/load manual 'Visual 1 Words: ... Visual: ...' beats)."
+        )
+        s5_sb_desc.setWordWrap(True)
+        s5_sb_desc.setStyleSheet("color: #A0A0A0; font-size: 11px; background: transparent; border: none;")
+        s5_sb_lay.addWidget(s5_sb_desc)
 
-        main_layout.addWidget(step4_box)
+        self.txt_visual_ideas = QPlainTextEdit()
+        self.txt_visual_ideas.setMinimumHeight(160)
+        self.txt_visual_ideas.setMaximumHeight(280)
+        self.txt_visual_ideas.setPlaceholderText(
+            "Generated storyboard scenes will appear here...\n\n"
+            "Visual 1 Words: ...\nVisual: ...\n\nVisual 2 Words: ...\nVisual: ..."
+        )
+        self.txt_visual_ideas.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #141414;
+                color: #F5F5F5;
+                font-family: 'Consolas', 'Segoe UI', monospace;
+                font-size: 12px;
+                border: 1px solid #333333;
+                border-radius: 6px;
+                padding: 8px;
+            }
+            QPlainTextEdit:focus {
+                border: 1px solid #E53935;
+                background-color: #181818;
+            }
+        """)
+        self.txt_visual_ideas.textChanged.connect(self._on_visual_ideas_text_changed)
+        s5_sb_lay.addWidget(self.txt_visual_ideas)
+
+        align_row = QHBoxLayout()
+        self.btn_load_storyboard = QPushButton("📑 Load Storyboard File...")
+        self.btn_load_storyboard.setFixedHeight(34)
+        self.btn_load_storyboard.setCursor(Qt.PointingHandCursor)
+        self.btn_load_storyboard.setStyleSheet("""
+            QPushButton {
+                background-color: #222222;
+                color: #F5F5F5;
+                font-weight: 700;
+                font-size: 12px;
+                border: 1px solid #333333;
+                border-radius: 6px;
+                padding: 0 14px;
+            }
+            QPushButton:hover {
+                background-color: #292929;
+                border-color: #E53935;
+                color: #FFFFFF;
+            }
+        """)
+        self.btn_load_storyboard.clicked.connect(self._on_load_storyboard_dialog)
+        align_row.addWidget(self.btn_load_storyboard)
+
+        # Hidden for backward compatibility; auto-sync handles parsing live
+        self.btn_align_visuals = QPushButton("⚡ Parse & Synchronize")
+        self.btn_align_visuals.setVisible(False)
+        self.btn_align_visuals.clicked.connect(self._on_align_visuals)
+
+        self.lbl_align_stats = QLabel("0 visual beats aligned.")
+        self.lbl_align_stats.setStyleSheet("color: #A0A0A0; font-size: 11px; font-weight: 600; margin-left: 10px; background: transparent; border: none;")
+        align_row.addWidget(self.lbl_align_stats)
+
+        align_row.addStretch()
+        s5_sb_lay.addLayout(align_row)
+
+        main_layout.addWidget(step5_sb_box)
 
         # ---------------------------------------------------------------------
-        # STEP 5: REVIEW STORYBOARD & PROCEED TO STUDIO
+        # STEP 6: REVIEW STORYBOARD & PROCEED TO STUDIO
         # ---------------------------------------------------------------------
-        step5_box, s5_lay = self._create_card("➔ STEP 5: Review Storyboard & Proceed to Studio")
+        step5_box, s5_lay = self._create_card("➔ STEP 6: Review Storyboard & Proceed to Studio")
 
         s5_desc = QLabel(
             "Your visual breakdown and style directives are configured. "
@@ -570,8 +695,243 @@ class NarrationWorkflowPanel(QWidget):
         return card, lay
 
     # =========================================================================
-    # STEP 1 ACTIONS: SCRIPT JSON & AUDIO IMPORT
+    # STEP 1 ACTIONS: FOLDER & ASSET IMPORT (SKIPS .SRT)
     # =========================================================================
+
+    def _on_browse_assets_folder(self):
+        start_dir = str(Path("sample_inputs").resolve()) if Path("sample_inputs").exists() else "."
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select Project Assets Folder (Script, speech.json, Audio)",
+            start_dir,
+        )
+        if not folder:
+            return
+        self.load_assets_folder(folder)
+
+    def load_assets_folder(self, folder_path: str):
+        """Loads script (.txt), speech.json, and audio (.mp3/.wav) from a single folder, skipping .srt files."""
+        folder = Path(folder_path)
+        if not folder.exists() or not folder.is_dir():
+            return
+
+        files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() != ".srt"]
+
+        # 1. Find Script .txt (skip bibles/prompts/metadata helper txt files)
+        skip_stems = {"bibles", "bible", "prompts", "prompts_only", "image_prompts", "character_bible", "location_bible", "object_bible", "story_bible"}
+        txt_candidates = [f for f in files if f.suffix.lower() == ".txt" and f.stem.lower() not in skip_stems]
+        script_file: Optional[Path] = None
+        for preferred in ("script.txt", "story.txt", "narration.txt"):
+            cand = folder / preferred
+            if cand.exists() and cand.is_file():
+                script_file = cand
+                break
+        if not script_file and txt_candidates:
+            # Pick the largest .txt file (almost always the full story script)
+            script_file = max(txt_candidates, key=lambda p: p.stat().st_size)
+
+        # 2. Find speech.json / timestamps json
+        json_file: Optional[Path] = None
+        for preferred in ("speech.json", "narration_timestamps.json", "transcript.json", "narration.json"):
+            cand = folder / preferred
+            if cand.exists() and cand.is_file():
+                json_file = cand
+                break
+        if not json_file:
+            json_cands = [f for f in files if f.suffix.lower() == ".json"]
+            for jc in json_cands:
+                res = import_script_json(str(jc))
+                if res.success:
+                    json_file = jc
+                    break
+
+        # 3. Find Audio (.mp3 / .wav / .m4a / .aac)
+        audio_file: Optional[Path] = None
+        for preferred in ("speech.mp3", "narration.mp3", "speech.wav", "narration.wav"):
+            cand = folder / preferred
+            if cand.exists() and cand.is_file():
+                audio_file = cand
+                break
+        if not audio_file:
+            audio_cands = [f for f in files if f.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac")]
+            if audio_cands:
+                audio_file = audio_cands[0]
+
+        loaded_parts = []
+        if script_file:
+            try:
+                text = script_file.read_text(encoding="utf-8").strip()
+            except Exception:
+                text = script_file.read_text(encoding="latin-1").strip()
+            self.story_text = text
+            self.txt_story_script.setPlainText(text)
+            loaded_parts.append(f"Script: {script_file.name} ({len(text.split())}w)")
+
+        if json_file:
+            res = import_script_json(str(json_file))
+            if res.success:
+                self.json_path = str(json_file.resolve())
+                self.narration = res.narration
+                if not self.txt_story_script.toPlainText().strip() and res.story_text:
+                    self.story_text = res.story_text
+                    self.txt_story_script.setPlainText(res.story_text)
+                dur_text = f"{res.narration.duration_seconds:.1f}s" if res.narration else "N/A"
+                wc = len(res.narration.words) if res.narration and res.narration.words else len(res.story_text.split())
+                loaded_parts.append(f"JSON: {json_file.name} ({wc}w · {dur_text})")
+
+        if audio_file:
+            self.audio_path = str(audio_file.resolve())
+            self.lbl_audio_status.setText(f"✅ Audio: {audio_file.name}")
+            self.lbl_audio_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+
+        if loaded_parts:
+            self.lbl_json_status.setText("✅ " + " | ".join(loaded_parts))
+            self.lbl_json_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        else:
+            self.lbl_json_status.setText(f"⚠️ No script (.txt) or speech.json found in {folder.name}")
+            self.lbl_json_status.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+
+        self.story_script_imported.emit(self.story_text, self.narration)
+
+    def _on_browse_script_txt(self):
+        start_dir = str(Path("sample_inputs").resolve()) if Path("sample_inputs").exists() else "."
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Story Script (.txt)",
+            start_dir,
+            "Text Files (*.txt *.md);;All Files (*)"
+        )
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+            self.story_text = text
+            self.txt_story_script.setPlainText(text)
+            self.lbl_json_status.setText(f"Script: {Path(path).name} ({len(text.split())} words)")
+            self.lbl_json_status.setStyleSheet("color: #10B981; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+            self.story_script_imported.emit(text, self.narration)
+        except Exception as e:
+            QMessageBox.critical(self, "Load Script Error", f"Failed to load script file:\n{e}")
+
+    def _on_story_script_text_changed(self):
+        text = self.txt_story_script.toPlainText().strip()
+        self.story_text = text
+        word_count = len(text.split()) if text else 0
+        self.lbl_script_stats.setText(f"{word_count} words")
+        if word_count > 0:
+            self.lbl_script_stats.setStyleSheet("color: #10B981; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        else:
+            self.lbl_script_stats.setStyleSheet("color: #707070; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.story_script_imported.emit(text, self.narration)
+
+    # =========================================================================
+    # STEP 3 ACTIONS: GENERATE BIBLES & STORYBOARD IN REAL TIME
+    # =========================================================================
+
+    def _on_generate_bibles_and_storyboard(self):
+        script_text = self.txt_story_script.toPlainText().strip() or self.story_text.strip()
+        if not script_text:
+            QMessageBox.warning(
+                self,
+                "Missing Story Script",
+                "Please paste your full story script in Step 2 (or load a .txt / speech.json file in Step 1) first."
+            )
+            return
+
+        if self._bibles_sb_worker and self._bibles_sb_worker.isRunning():
+            return
+
+        style_id = self.style_matrix.current_style_id()
+        self.style_selected.emit(style_id)
+
+        self.btn_generate_bibles_storyboard.setEnabled(False)
+        self.btn_generate_bibles_storyboard.setText("⏳ Generating Bibles & Storyboard...")
+        self.btn_stop_bibles_storyboard.setEnabled(True)
+        self.gen_progress_bar.setVisible(True)
+        self.gen_progress_bar.setValue(5)
+        self.lbl_gen_status.setVisible(True)
+        self.lbl_gen_status.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.lbl_gen_status.setText("Initializing Groq AI pipeline...")
+
+        self._bibles_sb_worker = BiblesAndStoryboardWorker(
+            story_text=script_text,
+            narration=self.narration,
+            visual_style_id=style_id,
+            subject_id=self.subject_id,
+            min_duration=2.0,
+            max_duration=6.0,
+            model=self.model_name,
+            project_dir=self.project_dir,
+            parent=self,
+        )
+        self._bibles_sb_worker.progress_updated.connect(self._on_bibles_sb_progress)
+        self._bibles_sb_worker.bibles_ready.connect(self._on_bibles_sb_bibles_ready)
+        self._bibles_sb_worker.storyboard_ready.connect(self._on_bibles_sb_storyboard_ready)
+        self._bibles_sb_worker.generation_failed.connect(self._on_bibles_sb_failed)
+        self._bibles_sb_worker.generation_cancelled.connect(self._on_bibles_sb_cancelled)
+        self._bibles_sb_worker.start()
+
+    def _on_stop_bibles_and_storyboard(self):
+        if self._bibles_sb_worker and self._bibles_sb_worker.isRunning():
+            self._bibles_sb_worker.cancel()
+            self.lbl_gen_status.setText("Stopping generation after current batch...")
+
+    def _on_bibles_sb_progress(self, pct: int, msg: str):
+        self.gen_progress_bar.setValue(max(0, min(100, pct)))
+        self.lbl_gen_status.setText(msg)
+
+    def _on_bibles_sb_bibles_ready(self, bibles_dict: dict, analysis: Any):
+        self.bibles = bibles_dict
+        self._display_bibles_in_tabs(self.bibles)
+        chars = self.bibles.get("characters", [])
+        envs = self.bibles.get("environments", [])
+        props = self.bibles.get("key_objects", [])
+        self.lbl_bible_status.setText(
+            f"✅ Generated Bibles ({len(chars)} characters · {len(envs)} locations · {len(props)} props)"
+        )
+        self.lbl_bible_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.bibles_updated.emit(self.bibles)
+
+    def _on_bibles_sb_storyboard_ready(self, scenes: List[VisualScene]):
+        self.scenes = scenes
+        lines = []
+        for idx, sc in enumerate(scenes, start=1):
+            words = (sc.narration_excerpt or "").strip()
+            vis = (sc.visual_description or sc.visual_idea or "").strip()
+            lines.append(f"Visual {idx} Words: {words}\nVisual: {vis}")
+        formatted = "\n\n".join(lines)
+
+        self._suppress_auto_sync = True
+        try:
+            self.txt_visual_ideas.setPlainText(formatted)
+        finally:
+            self._suppress_auto_sync = False
+
+        self.lbl_align_stats.setText(f"✓ {len(scenes)} Storyboard Scenes Generated & Time-Aligned")
+        self.lbl_align_stats.setStyleSheet("color: #10B981; font-size: 11px; font-weight: 700; margin-left: 10px; background: transparent; border: none;")
+        self.visual_scenes_aligned.emit(self.scenes)
+
+        self.gen_progress_bar.setValue(100)
+        self.lbl_gen_status.setStyleSheet("color: #10B981; font-size: 11px; font-weight: 700; background: transparent; border: none;")
+        self.lbl_gen_status.setText(f"✅ Done! Generated Bibles and {len(scenes)} Storyboard Scenes. Review below and click Next.")
+        self.btn_generate_bibles_storyboard.setEnabled(True)
+        self.btn_generate_bibles_storyboard.setText("⚡ Generate Bibles & Storyboard")
+        self.btn_stop_bibles_storyboard.setEnabled(False)
+
+    def _on_bibles_sb_failed(self, err: str):
+        self.btn_generate_bibles_storyboard.setEnabled(True)
+        self.btn_generate_bibles_storyboard.setText("⚡ Generate Bibles & Storyboard")
+        self.btn_stop_bibles_storyboard.setEnabled(False)
+        self.lbl_gen_status.setStyleSheet("color: #EF4444; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.lbl_gen_status.setText(f"❌ Generation error: {err[:120]}")
+        QMessageBox.critical(self, "Bibles & Storyboard Error", f"Failed to generate Bibles & Storyboard:\n{err}")
+
+    def _on_bibles_sb_cancelled(self):
+        self.btn_generate_bibles_storyboard.setEnabled(True)
+        self.btn_generate_bibles_storyboard.setText("⚡ Generate Bibles & Storyboard")
+        self.btn_stop_bibles_storyboard.setEnabled(False)
+        self.lbl_gen_status.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.lbl_gen_status.setText("⏹️ Generation cancelled by user.")
 
     def _on_browse_json(self):
         start_dir = str(Path("audio and files").resolve()) if Path("audio and files").exists() else "."
@@ -592,7 +952,11 @@ class NarrationWorkflowPanel(QWidget):
             return
 
         self.json_path = path
-        self.story_text = res.story_text
+        if not self.txt_story_script.toPlainText().strip() and res.story_text:
+            self.story_text = res.story_text
+            self.txt_story_script.setPlainText(res.story_text)
+        elif not self.story_text:
+            self.story_text = res.story_text
         self.narration = res.narration
 
         dur_text = f"{res.narration.duration_seconds:.1f}s" if res.narration else "N/A"
@@ -657,6 +1021,8 @@ class NarrationWorkflowPanel(QWidget):
 
     def _on_visual_ideas_text_changed(self):
         """Debounced auto-synchronization trigger the moment text is pasted or edited."""
+        if getattr(self, "_suppress_auto_sync", False):
+            return
         if hasattr(self, "_auto_sync_timer"):
             self._auto_sync_timer.start(300)
 
@@ -1041,6 +1407,7 @@ class NarrationWorkflowPanel(QWidget):
         if self.scenes:
             self.visual_scenes_aligned.emit(self.scenes)
 
+        self.proceed_to_studio_requested.emit()
         self.navigate_requested.emit("studio")
 
     def _get_prompt_path_for_style(self, style_id: str) -> Optional[Path]:

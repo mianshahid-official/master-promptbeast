@@ -40,6 +40,7 @@ venv.bak/
 .env.local
 .env.*.local
 groq api.txt
+gemini api.txt
 api_keys.txt
 keys.txt
 *.pem

@@ -50,6 +50,29 @@ class ConnectionCheckWorker(QThread):
         self.timeout = timeout
 
     def run(self):
+        if self.base_url == "gemini":
+            try:
+                from app.ai.gemini_engine import get_gemini_engine
+                gemini = get_gemini_engine()
+                res = gemini.test_connection()
+                if res.get("status") == "ok":
+                    resp = ConnectionTestResponse(
+                        connected=True,
+                        latency_ms=res.get("latency_ms", 150.0),
+                        message=f"Gemini AI Online ({len(gemini.api_keys)} Keys Active)",
+                    )
+                else:
+                    resp = ConnectionTestResponse(
+                        connected=False,
+                        latency_ms=0.0,
+                        message=res.get("message", "Gemini connection failed."),
+                    )
+                self.result_ready.emit(resp)
+                return
+            except Exception as e:
+                self.result_ready.emit(ConnectionTestResponse(connected=False, latency_ms=0.0, message=str(e)))
+                return
+
         # Test Groq AI engine connection
         try:
             from app.ai.groq_engine import get_groq_engine

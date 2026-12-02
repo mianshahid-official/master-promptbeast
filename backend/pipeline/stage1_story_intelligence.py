@@ -250,6 +250,61 @@ Return ONLY valid JSON.
                 if not parsed:
                     raise RuntimeError(f"Stage 1 Story Intelligence JSON parsing failed: {e}. Raw snippet: {clean_json[:250]}")
 
+        # If Groq truncated the initial response (e.g. under 800-token OTPM cap),
+        # run a focused follow-up call to fill any missing bible sections.
+        has_envs = bool(parsed.get("environments") or parsed.get("environment_bible") or parsed.get("locations"))
+        has_objs = bool(parsed.get("objects_and_props") or parsed.get("props") or parsed.get("key_objects"))
+        has_style = bool(parsed.get("visual_style_bible"))
+        has_thumb = is_valid_thumbnail_headline(
+            parsed.get("thumbnail_headline") or parsed.get("thumbnail", {}).get("headline", "")
+        )
+        if not (has_envs and has_objs and has_style and has_thumb):
+            try:
+                followup_prompt = f"""Extract the remaining production bible fields for this script as compact JSON.
+SCRIPT:
+{story_text[:6000]}
+
+Return ONLY valid JSON with these exact keys (concise, 2-4 items max per list):
+{{
+  "historical_or_setting_period": "exact era/year and location",
+  "additional_characters": [{{"name": "...", "role": "...", "physical_description": "...", "clothing_and_gear": "...", "consistency_rules": "..."}}],
+  "environments": [{{"name": "...", "architectural_style": "...", "lighting_and_atmosphere": "...", "decay_and_damage_progression": "..."}}],
+  "key_objects": [{{"name": "...", "visual_description": "...", "significance": "..."}}],
+  "visual_style_bible": {{"color_palette": "...", "lighting_rules": "...", "camera_guidelines": "..."}},
+  "thumbnail_headline": "2-4 PUNCHY UPPERCASE WORDS",
+  "thumbnail_prompt": "One dramatic thumbnail scene description"
+}}"""
+                extra = engine.generate_structured_json(
+                    prompt=followup_prompt,
+                    system_prompt="You are a concise production bible extractor. Return ONLY valid JSON.",
+                    temperature=0.2,
+                    max_tokens=1200,
+                )
+                if isinstance(extra, dict):
+                    if not parsed.get("historical_or_setting_period") and extra.get("historical_or_setting_period"):
+                        parsed["historical_or_setting_period"] = extra["historical_or_setting_period"]
+                    if extra.get("additional_characters"):
+                        existing_chars = parsed.get("characters") or parsed.get("character_bible") or []
+                        if isinstance(existing_chars, list):
+                            seen = {str(c.get("name", "")).lower() for c in existing_chars if isinstance(c, dict)}
+                            for ch in extra["additional_characters"]:
+                                if isinstance(ch, dict) and str(ch.get("name", "")).lower() not in seen:
+                                    existing_chars.append(ch)
+                                    seen.add(str(ch.get("name", "")).lower())
+                            parsed["characters"] = existing_chars
+                    if not has_envs and extra.get("environments"):
+                        parsed["environments"] = extra["environments"]
+                    if not has_objs and extra.get("key_objects"):
+                        parsed["key_objects"] = extra["key_objects"]
+                    if not has_style and extra.get("visual_style_bible"):
+                        parsed["visual_style_bible"] = extra["visual_style_bible"]
+                    if not has_thumb and extra.get("thumbnail_headline"):
+                        parsed["thumbnail_headline"] = extra["thumbnail_headline"]
+                    if not parsed.get("thumbnail_prompt") and extra.get("thumbnail_prompt"):
+                        parsed["thumbnail_prompt"] = extra["thumbnail_prompt"]
+            except Exception as follow_exc:
+                print(f"[Stage1] Follow-up bible completion warning: {follow_exc}")
+
         # Parse thumbnail headline & fallback
         headline = parsed.get("thumbnail_headline") or parsed.get("thumbnail", {}).get("headline", "")
         if not is_valid_thumbnail_headline(headline):
@@ -265,6 +320,13 @@ Return ONLY valid JSON.
         continuity_rules = parsed.get("visual_continuity_rules") or parsed.get("continuity_rules", [])
         constraints = parsed.get("visual_constraints", {})
         beats = parsed.get("narrative_beats", [])
+        timeline_events = story_bible.get("timeline_events") or []
+        inferred_period = (
+            parsed.get("historical_or_setting_period")
+            or story_bible.get("setting_period")
+            or (timeline_events[0].get("time_marker") if timeline_events and isinstance(timeline_events[0], dict) else "")
+            or "Present"
+        )
 
         # Ensure characters is a list of dicts
         if isinstance(characters, dict):
@@ -274,12 +336,18 @@ Return ONLY valid JSON.
         if isinstance(objects, dict):
             objects = [v if isinstance(v, dict) else {"name": k, "description": str(v)} for k, v in objects.items()]
 
+        formatted_timeline = [
+            f"{ev.get('time_marker', '')}: {ev.get('event', '')}".strip(": ")
+            if isinstance(ev, dict) else str(ev)
+            for ev in timeline_events
+        ]
+
         intel = StoryIntelligence(
-            story_summary=story_bible.get("summary") or parsed.get("story_summary", story_text[:300]),
-            core_narrative_premise=story_bible.get("premise") or parsed.get("core_narrative_premise", ""),
+            story_summary=story_bible.get("summary") or story_bible.get("logline") or parsed.get("story_summary", story_text[:300]),
+            core_narrative_premise=story_bible.get("premise") or story_bible.get("logline") or parsed.get("core_narrative_premise", ""),
             genre_and_tone=story_bible.get("genre_and_tone") or parsed.get("genre_and_tone", "Dramatic Cinematic"),
-            historical_or_setting_period=story_bible.get("setting_period") or parsed.get("historical_or_setting_period", "Present"),
-            chronological_events=story_bible.get("chronological_events") or parsed.get("chronological_events", []),
+            historical_or_setting_period=inferred_period,
+            chronological_events=story_bible.get("chronological_events") or parsed.get("chronological_events") or formatted_timeline,
             cause_and_effect_flow=story_bible.get("cause_and_effect_flow") or parsed.get("cause_and_effect_flow", []),
             characters=characters,
             environments=environments,

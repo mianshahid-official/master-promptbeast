@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from app.config.settings import AppSettings, SettingsManager
 from app.ai.groq_engine import get_groq_engine
+from app.ai.gemini_engine import get_gemini_engine
 from app.ui.widgets.custom_combo import PBComboBox
 from app.ui.widgets.profiles_panel import ProfilesManagerPanel
 
@@ -42,15 +43,20 @@ class SettingsProfilesPage(QWidget):
         super().__init__(parent)
         self.settings = SettingsManager.load_settings()
         self.raw_api_keys: List[str] = []
+        self.raw_gemini_keys: List[str] = []
         self._load_groq_keys()
+        self._load_gemini_keys()
         self._init_ui()
 
     def refresh_view(self):
         """Refreshes settings from disk and updates fields and profiles."""
         self.settings = SettingsManager.load_settings()
         self._load_groq_keys()
+        self._load_gemini_keys()
         if hasattr(self, "keys_edit"):
             self.keys_edit.setPlainText("\n".join(self.raw_api_keys))
+        if hasattr(self, "gemini_keys_edit"):
+            self.gemini_keys_edit.setPlainText("\n".join(self.raw_gemini_keys))
         if hasattr(self, "ws_input"):
             self.ws_input.setText(self.settings.workspace_directory)
         if hasattr(self, "profiles_panel"):
@@ -82,6 +88,33 @@ class SettingsProfilesPage(QWidget):
                         line = line.strip()
                         if line.startswith("gsk_") and line not in self.raw_api_keys:
                             self.raw_api_keys.append(line)
+            except Exception:
+                pass
+
+    def _load_gemini_keys(self):
+        self.raw_gemini_keys = []
+        for k in (getattr(self.settings, "gemini_api_keys", None) or []):
+            if k and k.strip() and k.strip() not in self.raw_gemini_keys:
+                self.raw_gemini_keys.append(k.strip())
+        if getattr(self.settings, "gemini_api_key", None) and self.settings.gemini_api_key.strip():
+            k = self.settings.gemini_api_key.strip()
+            if k not in self.raw_gemini_keys:
+                self.raw_gemini_keys.append(k)
+        try:
+            gemini = get_gemini_engine()
+            for k in gemini.api_keys:
+                if k and k.strip() and k.strip() not in self.raw_gemini_keys:
+                    self.raw_gemini_keys.append(k.strip())
+        except Exception:
+            pass
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        gem_file = project_root / "gemini api.txt"
+        if gem_file.exists():
+            try:
+                for line in gem_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and line not in self.raw_gemini_keys:
+                        self.raw_gemini_keys.append(line)
             except Exception:
                 pass
 
@@ -166,9 +199,9 @@ class SettingsProfilesPage(QWidget):
         self.profiles_panel = ProfilesManagerPanel(self)
         self.tabs.addTab(self.profiles_panel, "👤 Google / Chrome Profiles (acc1..acc6)")
 
-        # Tab 2: Groq Multi-Key AI Engine
+        # Tab 2: Groq & Gemini Multi-Key AI Engines
         groq_tab = self._create_groq_tab()
-        self.tabs.addTab(groq_tab, "⚡ Groq Multi-Key AI Engine")
+        self.tabs.addTab(groq_tab, "⚡ Groq & Gemini AI Engines")
 
         # Tab 3: Storage & Maintenance (Delete Incomplete Projects)
         storage_tab = self._create_storage_tab()
@@ -276,6 +309,71 @@ class SettingsProfilesPage(QWidget):
         g_layout.addWidget(self.keys_edit)
 
         layout.addWidget(group)
+
+        # Gemini Engine Group (Directly below Groq API Key Pool)
+        gem_group = QGroupBox("💎 Gemini Multi-Key Pool (Large Scripts: Bibles & Storyboards)")
+        gem_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #FFFFFF; }")
+        gem_layout = QVBoxLayout(gem_group)
+        gem_layout.setSpacing(12)
+
+        gem_info_lbl = QLabel(
+            f"<b>Active Gemini Key Pool:</b> {len(self.raw_gemini_keys)} Gemini API keys loaded.<br>"
+            "Large requests (Full-Script Bibles & Storyboards) automatically route to Gemini (1M+ context), "
+            "while Prompt Expansion continues using the Groq key pool above. Keys rotate round-robin with 429 failover."
+        )
+        gem_info_lbl.setStyleSheet("color: #A0A0A0; font-size: 11px; line-height: 1.4;")
+        gem_info_lbl.setWordWrap(True)
+        gem_layout.addWidget(gem_info_lbl)
+
+        gem_model_row = QHBoxLayout()
+        gm_lbl = QLabel("Gemini Model:")
+        gm_lbl.setFixedWidth(110)
+        gm_lbl.setStyleSheet("color: #E0E0E0; font-size: 12px; font-weight: 600;")
+        self.gemini_model_combo = PBComboBox()
+        gem_models = [
+            ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite (Fast, Reliable 1M Context — Recommended)"),
+            ("gemini-3.1-flash-lite", "gemini-3.1-flash-lite (Fast & High Availability)"),
+            ("gemini-flash-lite-latest", "gemini-flash-lite-latest (Auto-Latest Flash Lite)"),
+            ("gemini-3-flash-preview", "gemini-3-flash-preview (Gemini 3 Flash Preview)"),
+            ("gemini-3.8-flash", "gemini-3.8-flash (64K Output — May Experience High Demand)"),
+        ]
+        for mid, mlabel in gem_models:
+            self.gemini_model_combo.addItem(mlabel, mid)
+        saved_gem = getattr(self.settings, "gemini_model", "gemini-3.5-flash-lite")
+        if saved_gem in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"):
+            saved_gem = "gemini-3.5-flash-lite"
+        g_idx = self.gemini_model_combo.findData(saved_gem)
+        if g_idx >= 0:
+            self.gemini_model_combo.setCurrentIndex(g_idx)
+        gem_model_row.addWidget(gm_lbl)
+        gem_model_row.addWidget(self.gemini_model_combo, 1)
+        gem_layout.addLayout(gem_model_row)
+
+        gem_keys_lbl = QLabel("Gemini API Keys (one per line):")
+        gem_keys_lbl.setStyleSheet("color: #E0E0E0; font-size: 12px; font-weight: 600;")
+        gem_layout.addWidget(gem_keys_lbl)
+
+        self.gemini_keys_edit = QPlainTextEdit()
+        self.gemini_keys_edit.setPlaceholderText("Paste your Gemini API keys here, one per line (e.g. AIza...)...")
+        self.gemini_keys_edit.setPlainText("\n".join(self.raw_gemini_keys))
+        self.gemini_keys_edit.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #101010;
+                color: #38BDF8;
+                border: 1px solid #282828;
+                border-radius: 6px;
+                padding: 10px;
+                font-family: 'Consolas', monospace;
+                font-size: 11px;
+                min-height: 120px;
+            }
+            QPlainTextEdit:focus {
+                border-color: #38BDF8;
+            }
+        """)
+        gem_layout.addWidget(self.gemini_keys_edit)
+
+        layout.addWidget(gem_group)
         layout.addStretch()
 
         scroll.setWidget(container)
@@ -422,9 +520,38 @@ class SettingsProfilesPage(QWidget):
         except Exception as ex:
             print(f"[Settings] groq api.txt write notice: {ex}")
 
+        # 4. Update Gemini Model & Key Pool
+        chosen_gem_model = self.gemini_model_combo.currentData()
+        if chosen_gem_model:
+            self.settings.gemini_model = chosen_gem_model
+
+        gem_lines = [ln.strip() for ln in self.gemini_keys_edit.toPlainText().splitlines() if ln.strip()]
+        self.settings.gemini_api_keys = gem_lines
+        self.settings.gemini_api_key = gem_lines[0] if gem_lines else ""
+
+        try:
+            gemini = get_gemini_engine()
+            gemini.api_keys = gem_lines
+            if chosen_gem_model:
+                gemini.default_model = chosen_gem_model
+        except Exception as ex:
+            print(f"[Settings] gemini engine set_api_keys notice: {ex}")
+
+        try:
+            base_dir = Path(__file__).resolve().parent.parent.parent.parent
+            gem_file = base_dir / "gemini api.txt"
+            with open(gem_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(gem_lines) + ("\n" if gem_lines else ""))
+        except Exception as ex:
+            print(f"[Settings] gemini api.txt write notice: {ex}")
+
         SettingsManager.save_settings(self.settings)
         self.settings_saved.emit(self.settings)
-        QMessageBox.information(self, "Settings Saved", f"Studio settings and {len(lines)} API key(s) updated successfully!")
+        QMessageBox.information(
+            self,
+            "Settings Saved",
+            f"Studio settings saved! ({len(lines)} Groq key(s), {len(gem_lines)} Gemini key(s))",
+        )
 
     def _on_delete_incomplete_projects(self):
         """

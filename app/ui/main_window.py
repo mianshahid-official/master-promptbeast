@@ -449,6 +449,7 @@ class MainWindow(QMainWindow):
         self.workflow_panel.prompts_generated.connect(self._on_workflow_prompts_generated)
         self.workflow_panel.style_selected.connect(self._on_matrix_style_selected)
         self.workflow_panel.navigate_requested.connect(self._on_sidebar_nav_changed)
+        self.workflow_panel.proceed_to_studio_requested.connect(self._on_start_generation)
         sec1_layout.addWidget(self.workflow_panel)
 
         # Audio Ingestion Panel (Headless compatibility instance)
@@ -546,7 +547,7 @@ class MainWindow(QMainWindow):
 
         params_row.addStretch()
 
-        self.pacing_badge = QLabel("⚡ AI Pacing (Semantic Cuts)")
+        self.pacing_badge = QLabel("⚡ AI Pacing (2–4s, flex 6s)")
         self.pacing_badge.setStyleSheet(f"""
             color: {COLOR_BRAND_PRIMARY};
             font-weight: 700;
@@ -580,11 +581,11 @@ class MainWindow(QMainWindow):
 
         # Headless compatibility instances
         self.max_dur_spin = QDoubleSpinBox()
-        self.max_dur_spin.setValue(120.0)
+        self.max_dur_spin.setValue(6.0)
         self.min_dur_spin = QDoubleSpinBox()
-        self.min_dur_spin.setValue(0.5)
+        self.min_dur_spin.setValue(2.0)
         self.pref_dur_spin = QDoubleSpinBox()
-        self.pref_dur_spin.setValue(4.5)
+        self.pref_dur_spin.setValue(3.0)
         self.count_auto_radio = QRadioButton()
         self.count_auto_radio.setChecked(True)
         self.count_exact_radio = QRadioButton()
@@ -614,7 +615,7 @@ class MainWindow(QMainWindow):
         gen_action_row = QHBoxLayout()
         gen_action_row.setSpacing(12)
 
-        self.start_gen_btn = QPushButton("➔ Next: Proceed to Studio (Review & Expand Prompts)")
+        self.start_gen_btn = QPushButton("⚡ Auto-Generate Bibles, Storyboard & Prompts →")
         self.start_gen_btn.setFixedHeight(46)
         self.start_gen_btn.setCursor(Qt.PointingHandCursor)
         self.start_gen_btn.setStyleSheet(f"""
@@ -2152,10 +2153,27 @@ class MainWindow(QMainWindow):
 
     def _on_start_generation(self):
         story_text = self.story_text_edit.toPlainText().strip()
+        if hasattr(self, "workflow_panel"):
+            if hasattr(self.workflow_panel, "txt_story_script"):
+                script_box_text = self.workflow_panel.txt_story_script.toPlainText().strip()
+                if script_box_text:
+                    story_text = script_box_text
+                    self.story_text_edit.setPlainText(story_text)
+                    self.project.state.story_raw_text = story_text
+            if not story_text:
+                panel_text = self.workflow_panel.txt_visual_ideas.toPlainText().strip()
+                if panel_text:
+                    story_text = panel_text
+                    self.story_text_edit.setPlainText(story_text)
+                    self.project.state.story_raw_text = story_text
         if not story_text:
             cur_aud = getattr(self.audio_panel, "_current_audio_path", None)
             if not cur_aud or not Path(cur_aud).exists():
-                QMessageBox.warning(self, "Missing Audio File", "Please select a voiceover audio file (.wav, .mp3) to begin.")
+                QMessageBox.warning(
+                    self,
+                    "Missing Story Script",
+                    "Please paste your story script (or load a script/audio file) to begin."
+                )
                 return
             # Audio is loaded but not yet transcribed: trigger transcription first
             self.statusBar().showMessage("Transcribing audio narration with Whisper...", 5000)
@@ -2229,72 +2247,81 @@ class MainWindow(QMainWindow):
             if getattr(self.workflow_panel, "narration", None):
                 self.project.state.narration = self.workflow_panel.narration
 
-        # User provides storyboard scenes: take from workflow_panel.scenes or parse text
+        # User-provided storyboard scenes (optional — auto-generated in Stage 2 if omitted)
         planned_scenes = []
         if hasattr(self, "workflow_panel") and self.workflow_panel.scenes:
             planned_scenes = self.workflow_panel.scenes
         elif hasattr(self, "workflow_panel") and self.workflow_panel.txt_visual_ideas.toPlainText().strip():
-            self.workflow_panel._on_align_visuals()
-            planned_scenes = self.workflow_panel.scenes
+            from app.core.narration_workflow import parse_visual_breakdown_text
+            raw_box = self.workflow_panel.txt_visual_ideas.toPlainText().strip()
+            if parse_visual_breakdown_text(raw_box):
+                self.workflow_panel._on_align_visuals()
+                planned_scenes = self.workflow_panel.scenes
         elif hasattr(self.project, "state") and self.project.state.scenes:
             planned_scenes = self.project.state.scenes
 
-        if not planned_scenes:
-            QMessageBox.warning(
-                self,
-                "No Storyboard Scenes",
-                "Please provide or load storyboard scenes in Step 2 before proceeding.\n"
-                "(Storyboards are provided by you, not generated by AI)."
-            )
-            self.start_gen_btn.setEnabled(True)
-            return
-
-        # User provides production bibles: take from workflow_panel.bibles or load default
+        # User-provided production bibles (optional — auto-generated in Stage 1 if omitted)
         bibles = getattr(self.workflow_panel, "bibles", None) or getattr(self.project.state, "extracted_bibles", None)
         if not bibles and hasattr(self.workflow_panel, "loaded_bibles") and self.workflow_panel.loaded_bibles:
             first_key = list(self.workflow_panel.loaded_bibles.keys())[0]
             bibles = self.workflow_panel.loaded_bibles[first_key]
             self.workflow_panel._apply_active_bible(first_key)
 
-        if not bibles:
-            from app.core.bible_manager import BibleManager
-            sample_b = Path("audio and files/Bibles.txt")
-            if sample_b.exists():
-                loaded_map = BibleManager.load_bibles_from_path(sample_b)
-                if loaded_map:
-                    bibles = list(loaded_map.values())[0]
+        if planned_scenes and bibles:
+            self.project.state.extracted_bibles = bibles
+            from app.models.planning import StoryIntelligence
+            story_intel = StoryIntelligence(
+                story_summary=bibles.get("story_bible", {}).get("logline", "") or (story_text[:500] if story_text else ""),
+                characters=bibles.get("characters", []),
+                environments=bibles.get("environments", []),
+                objects_and_props=bibles.get("key_objects", []),
+                visual_style_bible=bibles.get("visual_style_bible", {})
+            )
+            analysis = story_intel.to_story_analysis()
+            self.project.state.analysis = analysis
 
-        if not bibles:
-            bibles = {
-                "story_bible": {"logline": story_text[:500] if story_text else "Production Story"},
-                "characters": [{"name": "Protagonist", "physical_description": "Survivor", "clothing_and_gear": "Standard clothing"}],
-                "environments": [{"name": "Setting", "architectural_style": "Story environment"}],
-                "objects_and_props": [],
-                "visual_style_bible": {"color_palette": f"Consistent with {active_style}"}
-            }
+            # Both storyboard and bibles were supplied: populate Studio immediately
+            self._on_parallel_pipeline_ready(
+                analysis,
+                planned_scenes,
+                self.project.state.audio_file_path,
+                self.project.state.narration
+            )
+            if hasattr(self, "sidebar"):
+                self.sidebar.set_current_page("studio")
+            return
 
-        self.project.state.extracted_bibles = bibles
+        # Script-only (or missing storyboard/bibles): run Stage 1 -> Stage 2 -> Stage 3 automatically
+        if hasattr(self, "prompt_grid"):
+            self.prompt_grid.show_progress("⚡ Auto-generating Story Bibles, Storyboard, and Image Prompts from script...", 10.0)
 
-        from app.models.planning import StoryIntelligence
-        story_intel = StoryIntelligence(
-            story_summary=bibles.get("story_bible", {}).get("logline", "") or (story_text[:500] if story_text else ""),
-            characters=bibles.get("characters", []),
-            environments=bibles.get("environments", []),
-            objects_and_props=bibles.get("key_objects", []),
-            visual_style_bible=bibles.get("visual_style_bible", {})
+        self.active_job_worker = CloudJobWorker(
+            base_url=self.settings.modal_api_url,
+            request=req,
+            api_key=self.settings.api_key,
+            auth_token=self.settings.auth_token,
+            plan_only=False,
+            scenes_to_generate=planned_scenes or None,
+            analysis=self.project.state.analysis if bibles else None,
+            bibles=bibles,
+            project_dir=self.project.project_dir,
         )
-        analysis = story_intel.to_story_analysis()
-        self.project.state.analysis = analysis
-
-        # Immediately populate Studio with user storyboard and bibles (No Groq generation)
-        self._on_parallel_pipeline_ready(
-            analysis,
-            planned_scenes,
-            self.project.state.audio_file_path,
-            self.project.state.narration
+        if not hasattr(self, "_active_workers"):
+            self._active_workers = []
+        self._active_workers.append(self.active_job_worker)
+        self.active_job_worker.finished.connect(
+            lambda w=self.active_job_worker: self._active_workers.remove(w) if w in self._active_workers else None
         )
+        self.active_job_worker.analysis_ready.connect(self._on_job_analysis_ready)
+        self.active_job_worker.planning_ready.connect(self._on_job_planning_ready)
+        self.active_job_worker.progress_updated.connect(self._on_job_progress_updated)
+        self.active_job_worker.stage_changed.connect(self._on_job_stage_changed)
+        self.active_job_worker.scenes_streamed.connect(self._on_job_scenes_streamed)
+        self.active_job_worker.job_completed.connect(self._on_job_completed)
+        self.active_job_worker.job_failed.connect(self._on_job_failed)
+        self.active_job_worker.job_cancelled.connect(self._on_job_cancelled)
+        self.active_job_worker.start()
 
-        # Navigate to Studio
         if hasattr(self, "sidebar"):
             self.sidebar.set_current_page("studio")
 
@@ -2411,7 +2438,7 @@ class MainWindow(QMainWindow):
             f"<b>{total} Storyboard Scenes Synchronized</b> &nbsp;|&nbsp; "
             f"<span style='color: #F5F5F5;'>Pacing: {min_d:.1f}s - {max_d:.1f}s (Avg {avg_d:.1f}s, Hard Cap 8.0s)</span> &nbsp;|&nbsp; "
             f"<span style='color: #A0A0A0;'>Mix: {mix_str}</span> &nbsp;|&nbsp; "
-            f"<span style='color: #FF4B4B; font-weight: bold;'>🛡️ User Storyboard & Bibles Ready</span>"
+            f"<span style='color: #FF4B4B; font-weight: bold;'>🛡️ Storyboard & Bibles Ready</span>"
             f"{audio_info}"
         )
         self.plan_approval_banner.setVisible(True)
@@ -2473,7 +2500,8 @@ class MainWindow(QMainWindow):
             plan_only=False,
             scenes_to_generate=self.project.state.scenes,
             analysis=self.project.state.analysis,
-            bibles=getattr(self.project.state, "extracted_bibles", None)
+            bibles=getattr(self.project.state, "extracted_bibles", None),
+            project_dir=self.project.project_dir
         )
         if not hasattr(self, "_active_workers"):
             self._active_workers = []
@@ -2753,6 +2781,14 @@ class MainWindow(QMainWindow):
 
     def _on_job_analysis_ready(self, analysis):
         self.project.state.analysis = analysis
+        if analysis:
+            th_head = getattr(analysis, "thumbnail_headline", "") or ""
+            th_prompt = getattr(analysis, "thumbnail_prompt", "") or ""
+            self.project.state.thumbnail_headline = th_head
+            self.project.state.thumbnail_prompt = th_prompt
+            if hasattr(self, "tab4_render"):
+                self.tab4_render.set_thumbnail_headline(th_head)
+                self.tab4_render.set_thumbnail_prompt(th_prompt)
         self._update_story_bible_ui(analysis)
 
     def closeEvent(self, event):

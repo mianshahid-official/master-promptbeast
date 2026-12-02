@@ -5,6 +5,7 @@ Runs entirely locally using Groq Multi-Key Engine with Qwen & Whisper accelerati
 import math
 import uuid
 import traceback
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 try:
@@ -32,7 +33,8 @@ from app.ai.schemas import (
     SceneRegenerateRequest,
     SceneRegenerateResponse,
 )
-from backend.inference.engine import GroqInferenceEngine
+from backend.inference.engine import GroqInferenceEngine, GeminiInferenceEngine
+from app.ai.gemini_engine import get_gemini_engine
 from backend.pipeline.stage1_story_intelligence import Stage1StoryIntelligence, Stage1Analyzer
 from backend.pipeline.stage2_visual_storyboard import Stage2VisualStoryboard
 from backend.pipeline.stage3_prompt_generation import Stage3PromptGeneration, Stage3PromptGenerator, Stage5PromptGenerator
@@ -68,6 +70,7 @@ class CloudJobWorker(QThread):
         scenes_to_generate: Optional[List[VisualScene]] = None,
         analysis: Optional[StoryAnalysis] = None,
         bibles: Optional[Dict[str, Any]] = None,
+        project_dir: Optional[str] = None,
         parent=None
     ):
         super().__init__(parent)
@@ -80,6 +83,7 @@ class CloudJobWorker(QThread):
         self.scenes_to_generate = scenes_to_generate
         self.analysis = analysis
         self.bibles = bibles
+        self.project_dir = project_dir
         self._is_cancelled = False
         self.job_id = f"job_{uuid.uuid4().hex[:8]}"
 
@@ -95,6 +99,8 @@ class CloudJobWorker(QThread):
             raw_model = getattr(self.request, "model_name", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b"
             model_name = "qwen/qwen3.8-27b" if "qwen3-30b" in raw_model.lower() else raw_model
             engine = GroqInferenceEngine(model_name=model_name)
+            gemini_pool = get_gemini_engine()
+            large_engine = GeminiInferenceEngine() if gemini_pool.has_keys() else engine
 
             # Resolve Presets
             subject_preset = PresetManager.get_subject_by_id(self.request.subject_id)
@@ -131,7 +137,7 @@ class CloudJobWorker(QThread):
             )
 
             # -------------------------------------------------------------
-            # STAGE 1: Story Intelligence & Bible Context (User-Provided)
+            # STAGE 1: Story Intelligence & Bible Context
             # -------------------------------------------------------------
             if self._is_cancelled:
                 self.job_cancelled.emit()
@@ -150,19 +156,31 @@ class CloudJobWorker(QThread):
                 analysis = self.analysis
                 story_intel = StoryIntelligence(story_summary=getattr(analysis, "story_summary", ""))
             else:
-                # Per architecture requirements: Bibles are user-provided, never generated via Groq
-                story_intel = StoryIntelligence(
-                    story_summary=self.request.story_text[:500] if self.request.story_text else "Production Story",
-                    characters=[{"name": "Protagonist", "physical_description": "Main character", "clothing_and_gear": "Standard clothing"}],
-                    environments=[{"name": "Setting", "architectural_style": "Story environment"}],
-                    objects_and_props=[],
-                    visual_style_bible={"color_palette": f"Consistent with {style_preset.name}"}
+                self.stage_changed.emit("Stage 1/4: Extracting Story, Character, and Environment Bibles from script...")
+                self.progress_updated.emit(ProgressInfo(
+                    stage=JobStage.STORY_INTELLIGENCE,
+                    status=JobStatus.RUNNING,
+                    progress_percentage=10.0,
+                    message="Extracting Story, Character, and Environment Bibles from script...",
+                ))
+                p_dir = Path(self.project_dir) if self.project_dir else None
+                story_intel = Stage1StoryIntelligence.execute(
+                    engine=large_engine,
+                    story_text=self.request.story_text,
+                    narration=self.request.narration,
+                    user_visual_ideas=getattr(self.request, "user_visual_ideas", None),
+                    subject_preset=subject_preset,
+                    custom_subject=self.request.custom_subject,
+                    style_preset=style_preset,
+                    custom_style=self.request.custom_style,
+                    project_dir=p_dir,
+                    model=model_name,
                 )
                 analysis = story_intel.to_story_analysis()
                 self.analysis_ready.emit(analysis)
 
             # -------------------------------------------------------------
-            # STAGE 2: Visual Storyboard (User-Provided)
+            # STAGE 2: Visual Storyboard
             # -------------------------------------------------------------
             if self._is_cancelled:
                 self.job_cancelled.emit()
@@ -171,10 +189,21 @@ class CloudJobWorker(QThread):
             if self.scenes_to_generate:
                 planned_scenes = self.scenes_to_generate
             else:
-                # Per architecture requirements: Storyboards are user-provided, never generated via Groq
-                raise ValueError(
-                    "No storyboard scenes provided. Storyboards must be provided by the user. "
-                    "Please import or paste storyboard scenes before running prompt expansion."
+                self.stage_changed.emit("Stage 2/4: Generating visual storyboard from script and bibles...")
+                self.progress_updated.emit(ProgressInfo(
+                    stage=JobStage.VISUAL_STORYBOARD,
+                    status=JobStatus.RUNNING,
+                    progress_percentage=30.0,
+                    message="Generating visual storyboard from script and bibles...",
+                ))
+                planned_scenes = Stage2VisualStoryboard.execute(
+                    story_intelligence=story_intel,
+                    narration=self.request.narration,
+                    story_text=self.request.story_text,
+                    user_visual_ideas=getattr(self.request, "user_visual_ideas", None),
+                    style_preset=style_preset,
+                    config=config,
+                    engine=large_engine,
                 )
 
             total_scenes = len(planned_scenes)
@@ -302,6 +331,8 @@ class SceneRegenerateWorker(QThread):
             raw_model = getattr(self.request, "model_name", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b"
             model_name = "qwen/qwen3.8-27b" if "qwen3-30b" in raw_model.lower() else raw_model
             engine = GroqInferenceEngine(model_name=model_name)
+            gemini_pool = get_gemini_engine()
+            large_engine = GeminiInferenceEngine() if gemini_pool.has_keys() else engine
 
             subject_preset = PresetManager.get_subject_by_id(self.request.subject_id)
             if not subject_preset:

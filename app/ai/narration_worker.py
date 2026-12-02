@@ -1,11 +1,20 @@
 """
 Background QThread Workers for Narration-Aware Story Bible Extraction and Batch Prompt Generation.
 """
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from PySide6.QtCore import QThread, Signal
 
 from app.models.scene import VisualScene
+from app.models.timeline import NarrationData
+from app.models.project import ProjectConfig
+from app.models.presets import SubjectPreset, VisualStylePreset
+from app.presets.loader import PresetManager
 from app.ai.groq_engine import GroqEngine
+from app.ai.gemini_engine import get_gemini_engine
+from backend.inference.engine import GroqInferenceEngine, GeminiInferenceEngine
+from backend.pipeline.stage1_story_intelligence import Stage1StoryIntelligence
+from backend.pipeline.stage2_visual_storyboard import Stage2VisualStoryboard
 from app.core.narration_workflow import (
     extract_story_bibles_groq,
     generate_prompts_batch
@@ -223,4 +232,150 @@ class BatchPromptGenerationWorker(QThread):
 
         self.progress_updated.emit(total_to_gen, total_to_gen, "Prompt expansion completed.")
         self.generation_finished.emit(self.scenes)
+
+
+class BiblesAndStoryboardWorker(QThread):
+    """
+    Two-stage background worker for the Setup page:
+    Stage 1: Generates Story, Character, Environment, Object & Style Bibles from the full script.
+    Stage 2: Slices narration (using speech.json timestamps if available, or 2-4s/flex 6s script pacing)
+             and writes concrete visual storyboard scenes with real-time progress.
+    """
+    progress_updated = Signal(int, str)       # (percent 0-100, status_message)
+    bibles_ready = Signal(dict, object)       # (bibles_dict, StoryAnalysis)
+    storyboard_ready = Signal(list)           # (List[VisualScene])
+    generation_failed = Signal(str)
+    generation_cancelled = Signal()
+
+    def __init__(
+        self,
+        story_text: str,
+        narration: Optional[NarrationData] = None,
+        visual_style_id: str = "century_old_photograph",
+        subject_id: str = "history",
+        min_duration: float = 2.0,
+        max_duration: float = 6.0,
+        model: str = "qwen/qwen3.8-27b",
+        project_dir: Optional[str] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.story_text = story_text
+        self.narration = narration
+        self.visual_style_id = visual_style_id
+        self.subject_id = subject_id
+        self.min_duration = min_duration
+        self.max_duration = max_duration
+        self.model = model
+        self.project_dir = project_dir
+        self._is_cancelled = False
+
+    def cancel(self):
+        self._is_cancelled = True
+
+    def run(self):
+        try:
+            model_name = "qwen/qwen3.8-27b" if "qwen3-30b" in (self.model or "").lower() else (self.model or "qwen/qwen3.8-27b")
+            gemini_pool = get_gemini_engine()
+            word_count = len((self.story_text or "").split())
+
+            if gemini_pool.has_keys():
+                engine = GeminiInferenceEngine()
+                engine_label = f"Gemini ({gemini_pool.default_model})"
+            elif word_count > 3500:
+                raise RuntimeError(
+                    f"Your script is {word_count} words, which exceeds Groq's 7,000 ITPM limit. "
+                    "Please add your Gemini API key(s) in Settings -> 💎 Gemini Key Pool to process large scripts."
+                )
+            else:
+                engine = GroqInferenceEngine(model_name=model_name)
+                engine_label = "Groq"
+
+            subject_preset = PresetManager.get_subject_by_id(self.subject_id) or SubjectPreset(
+                id=self.subject_id,
+                name=self.subject_id,
+                description="Story focus",
+                system_instructions="Maintain narrative and historical consistency."
+            )
+            style_preset = PresetManager.get_style_by_id(self.visual_style_id) or VisualStylePreset(
+                id=self.visual_style_id,
+                name=self.visual_style_id,
+                description="Visual style",
+                system_instructions="Consistent cinematic visual style."
+            )
+            config = ProjectConfig(
+                subject_id=self.subject_id,
+                visual_style_id=self.visual_style_id,
+                min_duration=self.min_duration,
+                preferred_duration=3.0,
+                max_duration=self.max_duration,
+                model_name=model_name,
+            )
+
+            if self._is_cancelled:
+                self.generation_cancelled.emit()
+                return
+
+            # Stage 1: Bibles
+            self.progress_updated.emit(10, f"Stage 1/2 [{engine_label}]: Extracting Story, Character, Environment & Object Bibles...")
+            p_dir = Path(self.project_dir) if self.project_dir else None
+            story_intel = Stage1StoryIntelligence.execute(
+                engine=engine,
+                story_text=self.story_text,
+                narration=self.narration,
+                subject_preset=subject_preset,
+                style_preset=style_preset,
+                project_dir=p_dir,
+                model=model_name,
+            )
+
+            if self._is_cancelled:
+                self.generation_cancelled.emit()
+                return
+
+            bibles_dict = {
+                "story_bible": {
+                    "logline": story_intel.story_summary,
+                    "premise": story_intel.core_narrative_premise,
+                    "genre_and_tone": story_intel.genre_and_tone,
+                    "setting_period": story_intel.historical_or_setting_period,
+                    "chronological_events": story_intel.chronological_events,
+                },
+                "characters": story_intel.characters,
+                "environments": story_intel.environments,
+                "key_objects": story_intel.objects_and_props,
+                "visual_style_bible": story_intel.visual_style_bible,
+                "thumbnail_headline": story_intel.thumbnail_headline,
+                "thumbnail_prompt": story_intel.thumbnail_prompt,
+            }
+            analysis = story_intel.to_story_analysis()
+            self.bibles_ready.emit(bibles_dict, analysis)
+            self.progress_updated.emit(30, "Stage 2/2: Slicing narration & generating visual storyboard...")
+
+            def _on_sb_progress(done: int, total: int, msg: str):
+                pct = 30 + int((done / max(1, total)) * 68)
+                self.progress_updated.emit(min(98, pct), f"Stage 2/2: {msg}")
+
+            scenes = Stage2VisualStoryboard.execute(
+                story_intelligence=story_intel,
+                narration=self.narration,
+                story_text=self.story_text,
+                style_preset=style_preset,
+                config=config,
+                engine=engine,
+                min_duration=self.min_duration,
+                max_duration=self.max_duration,
+                progress_callback=_on_sb_progress,
+                cancel_check=lambda: self._is_cancelled,
+            )
+
+            if self._is_cancelled:
+                self.generation_cancelled.emit()
+                return
+
+            self.progress_updated.emit(100, f"✅ Generated Bibles & {len(scenes)} Storyboard Scenes!")
+            self.storyboard_ready.emit(scenes)
+        except Exception as e:
+            self.generation_failed.emit(str(e))
+
 

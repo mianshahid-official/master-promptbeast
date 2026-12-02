@@ -73,7 +73,7 @@ def sanitize_prompt_prose(text: str) -> str:
 # + JSON scaffolding). Measured in the vidroa F5 derivation for the same
 # image-prompt output shape; used here to derive the batch size from the
 # engine's effective output cap instead of guessing a batch size.
-PROMPT_TOKENS_PER_SCENE = 350
+PROMPT_TOKENS_PER_SCENE = 380
 
 
 def derive_stage3_batch_size(engine: Any, requested_batch_size: int) -> int:
@@ -141,6 +141,7 @@ class Stage3PromptGeneration:
         # Build bible context summaries
         char_summary = ""
         env_summary = ""
+        props_summary = ""
         style_summary = ""
         story_context = ""
 
@@ -153,6 +154,10 @@ class Stage3PromptGeneration:
             env_summary = "\n".join(
                 f"- {e.get('name')}: {e.get('architectural_style', '')}. Features: {e.get('environmental_features', '')}. Atmosphere: {e.get('lighting_and_atmosphere', '')}"
                 for e in story_intelligence.environments
+            )
+            props_summary = "\n".join(
+                f"- {o.get('name')}: {o.get('visual_description', '')}. Significance: {o.get('significance', '')}"
+                for o in (getattr(story_intelligence, "objects_and_props", None) or [])
             )
             style_info = story_intelligence.visual_style_bible or {}
             style_summary = f"Palette: {style_info.get('color_palette', '')}. Lighting: {style_info.get('lighting_rules', '')}. Camera: {style_info.get('camera_guidelines', '')}"
@@ -190,10 +195,12 @@ class Stage3PromptGeneration:
                 batch=batch,
                 system_prompt=system_prompt,
                 style_name=style_name,
+                style_id=target_style_id,
                 style_instructions=style_instructions,
                 aspect_ratio=aspect_ratio,
                 char_summary=char_summary,
                 env_summary=env_summary,
+                props_summary=props_summary,
                 style_summary=style_summary,
                 story_context=story_context,
                 max_retries=1,
@@ -205,7 +212,7 @@ class Stage3PromptGeneration:
         if missing_scenes:
             total_missing = len(missing_scenes)
             for m_idx, sc in enumerate(missing_scenes):
-                pct = round(85.0 + ((m_idx + 1) / total_missing) * 12.0, 1)
+                pct = round(80.0 + ((m_idx + 1) / total_missing) * 8.0, 1)
                 if progress_callback:
                     progress_callback(pct, f"Retrying skipped scene {m_idx + 1}/{total_missing} (Scene #{sc.scene_id})...")
 
@@ -214,15 +221,42 @@ class Stage3PromptGeneration:
                     batch=[sc],
                     system_prompt=system_prompt,
                     style_name=style_name,
+                    style_id=target_style_id,
                     style_instructions=style_instructions,
                     aspect_ratio=aspect_ratio,
                     char_summary=char_summary,
                     env_summary=env_summary,
+                    props_summary=props_summary,
                     style_summary=style_summary,
                     story_context=story_context,
                     max_retries=2,
                     raise_on_failure=False
                 )
+
+        # Second QC Pass: Detect duplicate/similar prompts, under-detailed prompts (<145w),
+        # or Bible mismatches, and rewrite them to be accurate to narration & Bibles.
+        from backend.inference.engine import MockInferenceEngine
+        is_mock_engine = isinstance(engine, MockInferenceEngine) or any(
+            isinstance(v, MockInferenceEngine) for v in vars(engine).values()
+        )
+        if len(scenes_to_process) > 1 and not kwargs.get("skip_qc") and not is_mock_engine:
+            cls._run_second_pass_qc(
+                engine=engine,
+                storyboard=storyboard,
+                scenes_to_check=scenes_to_process,
+                story_intelligence=story_intelligence,
+                system_prompt=system_prompt,
+                style_name=style_name,
+                style_id=target_style_id,
+                style_instructions=style_instructions,
+                aspect_ratio=aspect_ratio,
+                char_summary=char_summary,
+                env_summary=env_summary,
+                props_summary=props_summary,
+                style_summary=style_summary,
+                story_context=story_context,
+                progress_callback=progress_callback,
+            )
 
         # Pass 3: Evaluate completeness
         still_missing = [s for s in scenes_to_process if not (s.prompt and s.prompt.strip())]
@@ -289,6 +323,9 @@ class Stage3PromptGeneration:
         env_summary: str,
         style_summary: str,
         story_context: str,
+        style_id: str = "",
+        props_summary: str = "",
+        qc_notes_by_id: Optional[Dict[str, str]] = None,
         max_retries: int = 2,
         raise_on_failure: bool = True
     ):
@@ -297,17 +334,40 @@ class Stage3PromptGeneration:
         """
         scenes_input = []
         for s in batch:
-            scenes_input.append({
+            entry = {
                 "scene_id": s.scene_id,
                 "start": s.start,
                 "end": s.end,
                 "duration": s.duration,
                 "narration": s.narration_excerpt,
                 "visual_idea": getattr(s, "visual_idea", "") or s.visual_subject,
-                "environment": s.environment or getattr(s, "location_id", "") or "Story setting",
+                "visual_description": getattr(s, "visual_description", "") or "",
+                "environment": s.environment or getattr(s, "location_id", "") or "",
                 "composition": s.composition or "Cinematic shot",
                 "characters": s.character_ids or []
-            })
+            }
+            if qc_notes_by_id and s.scene_id in qc_notes_by_id:
+                entry["qc_fix_required"] = qc_notes_by_id[s.scene_id]
+            scenes_input.append(entry)
+
+        norm_sid = (style_id or style_name or "").lower().strip()
+        if "zombie" in norm_sid:
+            char_guard = """8. CHARACTER PRESENCE & EXCLUSION GUARD (CRITICAL):
+   - ONLY include the main protagonist/hero if the scene's visual idea explicitly calls for them.
+   - If the visual idea is an ENVIRONMENT, VEHICLE, CLOCK, SIREN, OBJECT, or EMPTY LOCATION, explicitly state: "Pure environment/object shot with NO characters or people present. Empty of people."
+   - If the visual idea depicts PASSENGERS, SURVIVORS, or CROWDS without the hero, explicitly state: "Background crowd/passengers only. The protagonist is NOT in this scene (he is located elsewhere); no character wearing the protagonist's red cap, hoodie, or messenger bag."
+   - For ZOMBIE / ENEMY scenes: NEVER depict the protagonist as a zombie or infected creature, and NEVER put the protagonist's signature clothes/gear on a zombie. Explicitly state: "All figures are uniform background zombies. The protagonist is completely unharmed, safe elsewhere, and NOT in this shot; NO zombie wears the protagonist's red cap or hoodie." """
+        else:
+            char_guard = """8. CHARACTER & SCENE ACCURACY GUARD (CRITICAL):
+   - ONLY include named Bible characters when this scene's narration or visual description calls for them, and ALWAYS describe their exact physical appearance and wardrobe from the Character Bible.
+   - Do NOT invent unrelated characters or recycle the same default location across unrelated narration lines.
+   - If the scene depicts an empty environment, document, map, or object, clearly note that no people are present."""
+
+        archival_rule = ""
+        if "century_old" in norm_sid or "century-old" in norm_sid:
+            archival_rule = """
+9. CENTURY-OLD PHOTOGRAPH IMAGE TREATMENTS:
+   - Selectively apply one of the 12 specialized archival image treatments (Woodblock / Engraving Plate Split, Accordion / Leporello Souvenir Folder, Silver Mirroring & Chemical Bleeding, Fold Creases & Crushed Paper Texture, Double-Exposure / Diptych Split, Polarized / Document Archive Layout, Cinematic Split-Screen Trio, Textured Cinematic Blur Background, Antique Map Overlay, Full Antique Engraving Plate, Full-Frame Authentic Archival Photograph, Full Historical Map Plate) where it naturally enriches the historical narrative, keeping ~40-50% as clean widescreen archival photographic plates."""
 
         user_prompt = f"""AUTHORITATIVE USER-SELECTED VISUAL STYLE:
 Style Name: {style_name}
@@ -323,30 +383,26 @@ PRODUCTION BIBLES:
 ### Environments:
 {env_summary or 'No specific environment entries.'}
 
+### Key Objects & Props:
+{props_summary or 'No specific prop entries.'}
+
 ### Visual Tone & Atmosphere:
 {style_summary or 'Maintain consistent visual mood.'}
 
 STORY CONTEXT:
-{story_context[:800]}
+{story_context[:2000]}
 
 SCENES TO GENERATE IN THIS BATCH:
 {json.dumps(scenes_input, indent=2)}
 
 INSTRUCTIONS:
-1. Translate each scene's narration and visual idea into simple, direct prose (2 to 4 continuous sentences).
-2. ABSOLUTELY NO HEADINGS: Do NOT include section titles or bold labels like '**Subject:**', '**Environment:**', '**Camera:**', '**Lighting:**'.
-3. ABSOLUTELY NO BULLET POINTS: Do NOT use bullet points, numbered lists, or dashes. Write continuous plain sentences.
-4. STRICT BIBLE CONTEXT COMPLIANCE: Use the provided Character and Environment Bibles strictly as visual context to maintain character wardrobe, colors, and authentic setting continuity.
+1. Write rich, concrete, camera-ready continuous prose of **180 to 220 words** per prompt. (Prompts featuring Bible characters, specific locations, or key props may be longer if needed to include every visual detail from the Bibles.)
+2. ABSOLUTELY NO HEADINGS OR BULLETS: Do NOT include section titles, bold labels ('**Subject:**'), bullet points, or /imagine flags.
+3. STRICT BIBLE COMPLIANCE: Whenever a Character, Environment, or Key Prop from the Production Bibles appears or is referenced in a scene, embed their exact physical traits, clothing, architecture, lighting, and prop details from the Bibles.
+4. UNIQUENESS: Make every scene visually distinct and faithful to its own narration segment — do NOT copy-paste or repeat the same setting/framing across different scenes.
 5. STRICT STYLE ENFORCEMENT: Every prompt MUST strictly adhere to the Style Directives for '{style_name}'.
-6. Do NOT include /imagine prompt: or parameter flags like --ar or --style raw. Output clean, descriptive prose only.
-7. Return JSON with key "scenes" containing a list of objects with "scene_id", "prompt", and "negative_prompt".
-8. CHARACTER PRESENCE & EXCLUSION GUARD (CRITICAL):
-   - ONLY include the main protagonist/hero if the scene's visual idea explicitly calls for them.
-   - If the visual idea is an ENVIRONMENT, VEHICLE, CLOCK, SIREN, OBJECT, or EMPTY LOCATION, explicitly state: "Pure environment/object shot with NO characters or people present. Empty of people."
-   - If the visual idea depicts PASSENGERS, SURVIVORS, or CROWDS without the hero, explicitly state: "Background crowd/passengers only. The protagonist is NOT in this scene (he is located elsewhere); no character wearing the protagonist's red cap, hoodie, or messenger bag."
-   - For ZOMBIE / ENEMY scenes: NEVER depict the protagonist as a zombie or infected creature, and NEVER put the protagonist's signature clothes/gear on a zombie. Explicitly state: "All figures are uniform background zombies. The protagonist is completely unharmed, safe elsewhere, and NOT in this shot; NO zombie wears the protagonist's red cap or hoodie."
-9. CENTURY-OLD PHOTOGRAPH IMAGE TREATMENTS:
-   - If '{style_name}' is Century-Old Photograph, analyze the narrative context of each scene and selectively apply one of the 9 specialized archival image treatments (The Woodblock / Engraving Plate Split, The Accordion / Leporello Souvenir Folder, Silver Mirroring & Chemical Bleeding, Fold Creases & Crushed Paper Texture, The Double-Exposure / Diptych Split, The Polarized / Document Archive Layout, The Cinematic Split-Screen Trio, Textured Cinematic Blur Background, Antique Map Overlay) where it naturally enriches the historical narrative. Maintain ~40-50% of scenes as clean widescreen archival photographic plates for balanced documentary pacing. Do not misuse or oversaturate.
+6. Return JSON with key "scenes" containing a list of objects with "scene_id", "prompt", and "negative_prompt".
+{char_guard}{archival_rule}
 """
 
         # Retry loop
@@ -398,6 +454,150 @@ INSTRUCTIONS:
                     raise RuntimeError(
                         f"Stage 3 prompt generation failed for scene(s) {', '.join(missing)}: {e}"
                     ) from e
+
+    @classmethod
+    def _content_tokens(cls, text: str) -> set:
+        """Extracts non-boilerplate content tokens for duplicate prompt detection."""
+        stop = {
+            "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "with", "by", "from",
+            "is", "are", "was", "were", "as", "into", "over", "under", "through", "against", "around",
+            "image", "scene", "shot", "view", "frame", "print", "photograph", "archival", "vintage",
+            "century-old", "sepia", "faded", "warm", "timeless", "silver", "gelatin", "monochrome",
+            "tones", "deep", "dynamic", "range", "physically", "worn", "irregular", "edges", "torn",
+            "borders", "chipped", "frayed", "random", "black", "dust", "spots", "thin", "vertical",
+            "scratches", "hairline", "lines", "central", "subject", "remains", "sharp", "legible",
+            "clear", "pure", "environment", "object", "no", "characters", "people", "present", "empty",
+        }
+        tokens = set(re.findall(r"[a-z0-9]{3,}", (text or "").lower()))
+        return tokens - stop
+
+    @classmethod
+    def _find_qc_flagged_scenes(
+        cls,
+        storyboard: List[VisualScene],
+        scenes_to_check: List[VisualScene],
+        story_intelligence: Optional[StoryIntelligence],
+    ) -> Dict[str, str]:
+        """
+        Identifies prompts that need Second-Pass QC rewriting:
+        1. Duplicate / near-duplicate prompts across the video (content Jaccard >= 0.55).
+        2. Under-detailed prompts (< 145 words).
+        3. Bible mismatches (referenced character/prop missing its Bible visual traits).
+        """
+        flagged: Dict[str, str] = {}
+        seen_tokens: List[tuple[str, set]] = []
+
+        chars = (story_intelligence.characters or []) if story_intelligence else []
+        props = (getattr(story_intelligence, "objects_and_props", None) or []) if story_intelligence else []
+
+        for sc in storyboard:
+            prompt_txt = (sc.prompt or "").strip()
+            if not prompt_txt:
+                continue
+            toks = cls._content_tokens(prompt_txt)
+            reasons: List[str] = []
+
+            # 1. Duplicate / similarity check against earlier scenes
+            dup_of = None
+            for prev_id, prev_toks in seen_tokens:
+                if not toks or not prev_toks:
+                    continue
+                union = len(toks | prev_toks)
+                if union > 0 and (len(toks & prev_toks) / union) >= 0.55:
+                    dup_of = prev_id
+                    break
+            if dup_of and sc in scenes_to_check:
+                reasons.append(
+                    f"Too similar to Scene #{dup_of}. Rewrite with a completely distinct visual subject, "
+                    f"setting, and composition faithful to this scene's narration: '{sc.narration_excerpt[:140]}'."
+                )
+
+            # 2. Word-count detail check (target 180-220 words)
+            wc = len(prompt_txt.split())
+            if wc < 145 and sc in scenes_to_check:
+                reasons.append(f"Too short ({wc} words). Expand to 180-220 words with concrete visual details.")
+
+            # 3. Bible compliance check for characters & props
+            if sc in scenes_to_check:
+                nar_lower = f"{sc.narration_excerpt} {sc.visual_idea} {sc.visual_description}".lower()
+                prompt_lower = prompt_txt.lower()
+                for c in chars:
+                    cname = str(c.get("name", "")).strip()
+                    if cname and (cname.lower() in nar_lower or cname in (sc.character_ids or [])):
+                        wardrobe_words = [w for w in re.findall(r"[a-z]{4,}", str(c.get("clothing_and_gear", "")).lower())][:4]
+                        if wardrobe_words and not any(w in prompt_lower for w in wardrobe_words):
+                            reasons.append(
+                                f"Include exact Bible appearance/wardrobe for '{cname}': "
+                                f"{c.get('physical_description', '')} | {c.get('clothing_and_gear', '')}."
+                            )
+                for p in props:
+                    pname = str(p.get("name", "")).strip()
+                    if pname and pname.lower() in nar_lower:
+                        p_words = [w for w in re.findall(r"[a-z]{4,}", str(p.get("visual_description", "")).lower())][:3]
+                        if p_words and not any(w in prompt_lower for w in p_words):
+                            reasons.append(
+                                f"Include exact Bible details for prop '{pname}': {p.get('visual_description', '')}."
+                            )
+
+            if reasons:
+                flagged[sc.scene_id] = " ".join(reasons)
+            seen_tokens.append((sc.scene_id, toks))
+
+        return flagged
+
+    @classmethod
+    def _run_second_pass_qc(
+        cls,
+        engine: BaseInferenceEngine,
+        storyboard: List[VisualScene],
+        scenes_to_check: List[VisualScene],
+        story_intelligence: Optional[StoryIntelligence],
+        system_prompt: str,
+        style_name: str,
+        style_id: str,
+        style_instructions: str,
+        aspect_ratio: str,
+        char_summary: str,
+        env_summary: str,
+        props_summary: str,
+        style_summary: str,
+        story_context: str,
+        progress_callback: Optional[Callable[[float, str], None]] = None,
+    ) -> None:
+        """Second QC pass: rewrites duplicate, under-detailed, or Bible-mismatched prompts."""
+        notes = cls._find_qc_flagged_scenes(storyboard, scenes_to_check, story_intelligence)
+        if not notes:
+            return
+
+        flagged_scenes = [s for s in scenes_to_check if s.scene_id in notes]
+        qc_batch_sz = min(2, derive_stage3_batch_size(engine, 2))
+        total_batches = (len(flagged_scenes) + qc_batch_sz - 1) // qc_batch_sz
+
+        for b_idx in range(total_batches):
+            batch = flagged_scenes[b_idx * qc_batch_sz : (b_idx + 1) * qc_batch_sz]
+            pct = round(88.0 + ((b_idx + 1) / max(1, total_batches)) * 10.0, 1)
+            if progress_callback:
+                progress_callback(
+                    pct,
+                    f"QC Pass: Rewriting {len(flagged_scenes)} similar/Bible-flagged prompts (batch {b_idx + 1}/{total_batches})...",
+                )
+            cls._generate_batch_with_retry(
+                engine=engine,
+                batch=batch,
+                system_prompt=system_prompt,
+                style_name=style_name,
+                style_id=style_id,
+                style_instructions=style_instructions,
+                aspect_ratio=aspect_ratio,
+                char_summary=char_summary,
+                env_summary=env_summary,
+                props_summary=props_summary,
+                style_summary=style_summary,
+                story_context=story_context,
+                qc_notes_by_id=notes,
+                max_retries=1,
+                raise_on_failure=False,
+            )
 
     @classmethod
     def regenerate_single_scene(

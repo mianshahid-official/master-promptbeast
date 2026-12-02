@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QFrame,
     QPlainTextEdit,
+    QScrollArea,
 )
 from app.config.settings import AppSettings, SettingsManager
 from app.ai.api_client import ConnectionCheckWorker
 from app.ai.groq_engine import get_groq_engine
+from app.ai.gemini_engine import get_gemini_engine
 from app.ui.widgets.custom_combo import PBComboBox
 
 
@@ -38,10 +40,12 @@ class SettingsDialog(QDialog):
         self.setMinimumHeight(560)
 
         self._worker = None
+        self._gemini_worker = None
         self._keys_revealed = False
+        self._gemini_keys_revealed = False
         self.settings = SettingsManager.load_settings()
 
-        # Load API keys
+        # Load Groq API keys
         self.raw_api_keys: List[str] = []
         groq = get_groq_engine()
         for k in groq.api_keys:
@@ -51,6 +55,20 @@ class SettingsDialog(QDialog):
             k = self.settings.api_key.strip()
             if k not in self.raw_api_keys:
                 self.raw_api_keys.append(k)
+
+        # Load Gemini API keys
+        self.raw_gemini_keys: List[str] = []
+        gemini = get_gemini_engine()
+        for k in gemini.api_keys:
+            if k and k.strip() and k.strip() not in self.raw_gemini_keys:
+                self.raw_gemini_keys.append(k.strip())
+        for k in (self.settings.gemini_api_keys or []):
+            if k and k.strip() and k.strip() not in self.raw_gemini_keys:
+                self.raw_gemini_keys.append(k.strip())
+        if self.settings.gemini_api_key and self.settings.gemini_api_key.strip():
+            k = self.settings.gemini_api_key.strip()
+            if k not in self.raw_gemini_keys:
+                self.raw_gemini_keys.append(k)
 
         self._setup_ui()
 
@@ -62,8 +80,11 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget()
 
         # =====================================================================
-        # Tab 1: Groq AI & Whisper Engine
+        # Tab 1: AI Engines (Groq + Gemini Key Pools & Whisper)
         # =====================================================================
+        groq_scroll = QScrollArea()
+        groq_scroll.setWidgetResizable(True)
+        groq_scroll.setFrameShape(QFrame.NoFrame)
         groq_tab = QWidget()
         g_tab_layout = QVBoxLayout(groq_tab)
         g_tab_layout.setSpacing(12)
@@ -169,6 +190,111 @@ class SettingsDialog(QDialog):
 
         gg_layout.addWidget(keys_box)
 
+        # Saved Gemini API Keys Pool (Directly below Groq API Key Pool)
+        gem_keys_box = QGroupBox("💎 Saved Gemini API Keys Pool (Bibles & Storyboards for Large Scripts)")
+        gkb_layout = QVBoxLayout(gem_keys_box)
+        gkb_layout.setSpacing(6)
+
+        gem_info = QLabel(
+            "Large requests (Full-Script Bibles & Storyboards) route automatically to Gemini (1M+ context), "
+            "while smaller Prompt Expansion batches use the Groq key pool above."
+        )
+        gem_info.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        gem_info.setWordWrap(True)
+        gkb_layout.addWidget(gem_info)
+
+        gem_model_row = QHBoxLayout()
+        gem_model_row.addWidget(QLabel("Gemini Model:"))
+        self.gemini_model_combo = PBComboBox()
+        self.gemini_model_combo.addItems([
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
+        ])
+        cur_gem_model = getattr(self.settings, "gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+        if cur_gem_model in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-3.8-flash"]:
+            self.gemini_model_combo.setCurrentText(cur_gem_model)
+        gem_model_row.addWidget(self.gemini_model_combo, 1)
+        gkb_layout.addLayout(gem_model_row)
+
+        gkb_hdr = QHBoxLayout()
+        self.lbl_gemini_keys_count = QLabel(
+            f"<b>Key Pool:</b> {len(self.raw_gemini_keys)} saved keys (Rotation & Failover Active)"
+        )
+        self.lbl_gemini_keys_count.setStyleSheet("color: #A0A0A0; font-size: 11px;")
+        gkb_hdr.addWidget(self.lbl_gemini_keys_count)
+        gkb_hdr.addStretch()
+
+        self.btn_toggle_gemini_keys = QPushButton("👁️ Show API Keys")
+        self.btn_toggle_gemini_keys.setFixedHeight(26)
+        self.btn_toggle_gemini_keys.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_gemini_keys.setStyleSheet("""
+            QPushButton {
+                background-color: #222222;
+                color: #CBD5E1;
+                font-size: 11px;
+                font-weight: 600;
+                border: 1px solid #333333;
+                border-radius: 4px;
+                padding: 0 10px;
+            }
+            QPushButton:hover {
+                background-color: #292929;
+                color: #FFFFFF;
+                border-color: #38BDF8;
+            }
+        """)
+        self.btn_toggle_gemini_keys.clicked.connect(self._on_toggle_gemini_keys)
+        gkb_hdr.addWidget(self.btn_toggle_gemini_keys)
+        gkb_layout.addLayout(gkb_hdr)
+
+        self.gemini_keys_text_edit = QPlainTextEdit()
+        self.gemini_keys_text_edit.setMinimumHeight(85)
+        self.gemini_keys_text_edit.setMaximumHeight(125)
+        self.gemini_keys_text_edit.setPlaceholderText("Paste one Gemini API key (AIza...) per line, then Save Settings.")
+        self.gemini_keys_text_edit.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #0B0F17;
+                color: #CBD5E1;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 11px;
+                border: 1px solid #1E293B;
+                border-radius: 6px;
+                padding: 6px 8px;
+            }
+        """)
+        self._render_gemini_keys_display()
+        gkb_layout.addWidget(self.gemini_keys_text_edit)
+
+        gem_test_row = QHBoxLayout()
+        self.gemini_test_btn = QPushButton("💎 Test Gemini Key Pool")
+        self.gemini_test_btn.setFixedHeight(30)
+        self.gemini_test_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #0284c7;
+                border: 1px solid #38BDF8;
+                color: #FFFFFF;
+                font-weight: bold;
+                border-radius: 6px;
+                padding: 0 14px;
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+            }
+        """)
+        self.gemini_test_btn.clicked.connect(self._on_test_gemini_connection)
+        gem_test_row.addWidget(self.gemini_test_btn)
+
+        self.gemini_test_result_lbl = QLabel("")
+        self.gemini_test_result_lbl.setStyleSheet("font-size: 11px;")
+        self.gemini_test_result_lbl.setWordWrap(True)
+        gem_test_row.addWidget(self.gemini_test_result_lbl, 1)
+        gkb_layout.addLayout(gem_test_row)
+
+        gg_layout.addWidget(gem_keys_box)
+
         # Audio Transcription Engine
         gg_layout.addWidget(QLabel("Default Audio Transcription Engine:"))
         self.whisper_combo = PBComboBox()
@@ -208,7 +334,8 @@ class SettingsDialog(QDialog):
 
         g_tab_layout.addWidget(groq_group)
         g_tab_layout.addStretch()
-        tabs.addTab(groq_tab, "⚡ Groq AI & Whisper")
+        groq_scroll.setWidget(groq_tab)
+        tabs.addTab(groq_scroll, "⚡ AI Engines & Whisper")
 
         # =====================================================================
         # Tab 2: Generation Defaults
@@ -325,6 +452,35 @@ class SettingsDialog(QDialog):
         if self._worker and self._worker.isRunning():
             self._worker.terminate()
             self._worker.wait()
+        if self._gemini_worker and self._gemini_worker.isRunning():
+            self._gemini_worker.terminate()
+            self._gemini_worker.wait()
+
+    def _on_test_gemini_connection(self):
+        # Apply any newly pasted non-masked keys before testing
+        self._capture_gemini_keys_from_editor()
+        if self.raw_gemini_keys:
+            get_gemini_engine().api_keys = list(self.raw_gemini_keys)
+        self.gemini_test_result_lbl.setText("⏳ Testing Gemini Key Pool connection...")
+        self.gemini_test_result_lbl.setStyleSheet("color: #A0A0A0; font-size: 11px;")
+        self.gemini_test_btn.setEnabled(False)
+
+        if self._gemini_worker and self._gemini_worker.isRunning():
+            self._gemini_worker.terminate()
+            self._gemini_worker.wait()
+
+        self._gemini_worker = ConnectionCheckWorker("gemini", parent=self)
+        self._gemini_worker.result_ready.connect(self._on_test_gemini_connection_finished)
+        self._gemini_worker.start()
+
+    def _on_test_gemini_connection_finished(self, resp):
+        self.gemini_test_btn.setEnabled(True)
+        if resp.connected:
+            self.gemini_test_result_lbl.setText(f"✓ {resp.message} (Roundtrip Latency: {resp.latency_ms:.0f}ms)")
+            self.gemini_test_result_lbl.setStyleSheet("color: #38BDF8; font-weight: bold; font-size: 11px;")
+        else:
+            self.gemini_test_result_lbl.setText(f"✗ {resp.message}")
+            self.gemini_test_result_lbl.setStyleSheet("color: #f87171; font-weight: bold; font-size: 11px;")
 
     def reject(self):
         self._cleanup_worker()
@@ -364,16 +520,42 @@ class SettingsDialog(QDialog):
         self._keys_revealed = not self._keys_revealed
         self._render_keys_display()
 
+    def _render_gemini_keys_display(self):
+        if self._gemini_keys_revealed:
+            self.gemini_keys_text_edit.setPlainText("\n".join(self.raw_gemini_keys))
+            self.btn_toggle_gemini_keys.setText("🔒 Hide API Keys")
+        else:
+            masked = [self._mask_key(k) for k in self.raw_gemini_keys]
+            self.gemini_keys_text_edit.setPlainText("\n".join(masked))
+            self.btn_toggle_gemini_keys.setText("👁️ Show API Keys")
+
+    def _capture_gemini_keys_from_editor(self):
+        lines = [line.strip() for line in self.gemini_keys_text_edit.toPlainText().splitlines() if line.strip()]
+        if self._gemini_keys_revealed:
+            self.raw_gemini_keys = lines
+        elif lines and all("•" not in l for l in lines):
+            # User pasted raw keys directly even while hidden
+            self.raw_gemini_keys = lines
+
+    def _on_toggle_gemini_keys(self):
+        if self._gemini_keys_revealed:
+            self._capture_gemini_keys_from_editor()
+        self._gemini_keys_revealed = not self._gemini_keys_revealed
+        self._render_gemini_keys_display()
+
     def _on_save(self):
         self._cleanup_worker()
 
-        # Capture edited keys if user had them revealed
+        # Capture edited Groq keys if user had them revealed or pasted unmasked keys
+        groq_lines = [line.strip() for line in self.keys_text_edit.toPlainText().splitlines() if line.strip()]
         if self._keys_revealed:
-            edited = [line.strip() for line in self.keys_text_edit.toPlainText().splitlines() if line.strip()]
-            self.raw_api_keys = edited
+            self.raw_api_keys = groq_lines
+        elif groq_lines and all("•" not in l for l in groq_lines):
+            self.raw_api_keys = groq_lines
 
         if self.raw_api_keys:
             self.settings.api_key = self.raw_api_keys[0]
+            self.settings.api_keys = list(self.raw_api_keys)
             groq = get_groq_engine()
             groq.api_keys = list(self.raw_api_keys)
             groq_file = Path("d:/AntiGravity/groq api.txt")
@@ -382,6 +564,14 @@ class SettingsDialog(QDialog):
                     groq_file.write_text("\n".join(self.raw_api_keys), encoding="utf-8")
                 except Exception:
                     pass
+
+        # Capture and persist Gemini key pool
+        self._capture_gemini_keys_from_editor()
+        self.settings.gemini_api_keys = list(self.raw_gemini_keys)
+        self.settings.gemini_api_key = self.raw_gemini_keys[0] if self.raw_gemini_keys else ""
+        self.settings.gemini_model = self.gemini_model_combo.currentText()
+        get_gemini_engine().api_keys = list(self.raw_gemini_keys)
+        get_gemini_engine().default_model = self.settings.gemini_model
 
         self.settings.default_model = self.model_combo.currentText()
         self.settings.default_min_duration = self.min_spin.value()

@@ -4,10 +4,11 @@ Converts narration and visual ideas into an optimized structured storyboard
 with precise timestamps, concrete visual descriptions, camera framing, and bible references.
 Does NOT generate image prompts at this stage.
 """
+import json
 import math
 import re
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Callable
 
 from app.models.scene import VisualScene
 from app.models.planning import StoryIntelligence, ScriptAnalysis
@@ -35,7 +36,9 @@ class Stage2VisualStoryboard:
         config: Optional[ProjectConfig] = None,
         engine: Optional[BaseInferenceEngine] = None,
         min_duration: float = 2.0,
-        max_duration: float = 8.0
+        max_duration: float = 6.0,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> List[VisualScene]:
         """
         Builds the complete structured visual storyboard.
@@ -61,13 +64,27 @@ class Stage2VisualStoryboard:
                 )
 
         # Case B: No user breakdown, plan scenes dynamically from narration segments / sentences
+        used_auto_plan = False
         if not scenes:
+            used_auto_plan = True
             scenes = cls._plan_scenes_from_narration(
                 story_intelligence=story_intelligence,
                 narration=narration,
                 story_text=story_text,
                 min_dur=min_dur,
                 max_dur=max_dur
+            )
+
+        # If scenes were sliced automatically and an LLM engine is available,
+        # write concrete visual scene descriptions with ±3 lines of context and bible awareness.
+        if used_auto_plan and scenes and engine is not None:
+            cls._write_visual_scenes_with_llm(
+                scenes=scenes,
+                story_intelligence=story_intelligence,
+                style_preset=style_preset,
+                engine=engine,
+                progress_callback=progress_callback,
+                cancel_check=cancel_check,
             )
 
         # Enhance scenes with bible references, characters, environments, and visual descriptions
@@ -96,7 +113,7 @@ class Stage2VisualStoryboard:
         scenes: List[VisualScene] = []
 
         if narration and narration.words:
-            # Group words into 3.0s - 6.0s natural pacing chunks
+            # Group words into 2.0s - 4.0s visual pacing chunks
             words = narration.words
             chunk_words = []
             chunk_start = words[0].start
@@ -112,7 +129,7 @@ class Stage2VisualStoryboard:
                 should_split = False
                 if curr_dur >= max_dur:
                     should_split = True
-                elif curr_dur >= min_dur and (is_sentence_end or (curr_dur >= 4.0 and is_clause_end)):
+                elif curr_dur >= min_dur and (is_sentence_end or is_clause_end):
                     should_split = True
                 elif is_last_word:
                     should_split = True
@@ -145,29 +162,58 @@ class Stage2VisualStoryboard:
                     if idx + 1 < len(words):
                         chunk_start = words[idx + 1].start
         else:
-            # Fallback: slice sentences from story_text
+            # Script-only mode: slice sentences on clause boundaries and 6-9 word beats (2.0s - 4.0s)
             text = story_text or story_intelligence.story_summary
-            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
-            if not sentences:
-                sentences = [text] if text else ["Opening establishing shot."]
+            raw_clauses = [c.strip() for c in re.split(r"(?<=[.!?,;:\u2014])\s+", text) if c.strip()]
+            if not raw_clauses:
+                raw_clauses = [text] if text else ["Opening establishing shot."]
+
+            # Target 5-10 words (2-4s) on clause boundaries, flexible up to 14 words (~5.6s) to keep phrases intact
+            chunks: List[str] = []
+            buf: List[str] = []
+            for clause in raw_clauses:
+                c_words = clause.split()
+                if len(c_words) > 14:
+                    if buf:
+                        chunks.append(" ".join(buf))
+                        buf = []
+                    for j in range(0, len(c_words), 10):
+                        sub = c_words[j:j + 10]
+                        if len(sub) < 4 and chunks:
+                            chunks[-1] = chunks[-1] + " " + " ".join(sub)
+                        else:
+                            chunks.append(" ".join(sub))
+                else:
+                    if buf and len(buf) + len(c_words) <= 10:
+                        buf.extend(c_words)
+                    else:
+                        if buf:
+                            chunks.append(" ".join(buf))
+                        buf = list(c_words)
+            if buf:
+                if len(buf) < 4 and chunks:
+                    chunks[-1] = chunks[-1] + " " + " ".join(buf)
+                else:
+                    chunks.append(" ".join(buf))
 
             curr_t = 0.0
-            avg_dur = 4.0
-            for i, sent in enumerate(sentences):
+            words_per_sec = 2.5
+            for i, chunk_text in enumerate(chunks):
                 s_id = f"{i + 1:03d}"
+                est_dur = round(max(min_dur, min(max_dur, len(chunk_text.split()) / words_per_sec)), 2)
                 start_t = curr_t
-                end_t = curr_t + avg_dur
+                end_t = curr_t + est_dur
                 curr_t = end_t
                 scenes.append(VisualScene(
                     scene_id=s_id,
                     index=i + 1,
                     start=round(start_t, 2),
                     end=round(end_t, 2),
-                    duration=round(avg_dur, 2),
-                    narration_excerpt=sent,
-                    visual_subject=f"Visual scene: {sent[:70]}",
-                    visual_idea=f"Depicts: {sent}",
-                    visual_description=f"Action and environment illustrating {sent}",
+                    duration=est_dur,
+                    narration_excerpt=chunk_text,
+                    visual_subject=f"Visual scene: {chunk_text[:70]}",
+                    visual_idea=f"Depicts: {chunk_text}",
+                    visual_description=f"Action and environment illustrating {chunk_text}",
                     prompt="",
                     generation_status="pending"
                 ))
@@ -197,27 +243,29 @@ class Stage2VisualStoryboard:
         envs = story_intelligence.environments or []
 
         for idx, scene in enumerate(scenes):
-            combined_text = f"{scene.narration_excerpt} {scene.visual_idea} {scene.visual_subject}".lower()
+            combined_text = f"{scene.narration_excerpt} {scene.visual_idea} {scene.visual_subject} {scene.visual_description}".lower()
 
-            # Detect characters
-            found_chars = []
-            for c in chars:
-                c_name = str(c.get("name", "")).strip()
-                if c_name and c_name.lower() in combined_text:
-                    found_chars.append(c_name)
-            scene.character_ids = found_chars
+            # Detect characters (preserve LLM-assigned characters if present)
+            if not scene.character_ids:
+                found_chars = []
+                for c in chars:
+                    c_name = str(c.get("name", "")).strip()
+                    if c_name and c_name.lower() in combined_text:
+                        found_chars.append(c_name)
+                scene.character_ids = found_chars
 
-            # Detect primary location
-            found_env = None
-            for e in envs:
-                e_name = str(e.get("name", "")).strip()
-                if e_name and e_name.lower() in combined_text:
-                    found_env = e_name
-                    break
-            if not found_env and envs:
-                found_env = str(envs[0].get("name", ""))
-            scene.location_id = found_env
-            scene.environment = found_env or "Story environment"
+            # Detect primary location (never force envs[0] onto unrelated scenes!)
+            if not scene.environment or scene.environment == "Story environment":
+                found_env = None
+                for e in envs:
+                    e_name = str(e.get("name", "")).strip()
+                    if e_name and e_name.lower() in combined_text:
+                        found_env = e_name
+                        break
+                scene.location_id = found_env or scene.location_id
+                scene.environment = found_env or ""
+            elif not scene.location_id:
+                scene.location_id = scene.environment
 
             # Enrich visual description and composition
             if not scene.visual_description:
@@ -233,4 +281,200 @@ class Stage2VisualStoryboard:
                     "Over-the-shoulder perspective framing subject against environment"
                 ]
                 scene.composition = shot_rotations[idx % len(shot_rotations)]
+
+    @classmethod
+    def _format_bible_context(cls, intel: StoryIntelligence) -> str:
+        """Summarizes Stage 1 StoryIntelligence into compact context for storyboard writing."""
+        parts = []
+        if intel.story_summary:
+            parts.append(f"Summary: {intel.story_summary[:400]}")
+        if intel.historical_or_setting_period:
+            parts.append(f"Setting/Period: {intel.historical_or_setting_period}")
+        if intel.characters:
+            char_lines = [
+                f"- {c.get('name', 'Character')}: {c.get('physical_description', '')} | Gear: {c.get('clothing_and_gear', '')}".strip()
+                for c in intel.characters[:8]
+            ]
+            parts.append("Characters:\n" + "\n".join(char_lines))
+        if intel.environments:
+            env_lines = [
+                f"- {e.get('name', 'Location')}: {e.get('architectural_style', '')} | {e.get('lighting_and_atmosphere', '')}".strip()
+                for e in intel.environments[:8]
+            ]
+            parts.append("Environments:\n" + "\n".join(env_lines))
+        if intel.objects_and_props:
+            obj_lines = [
+                f"- {o.get('name', 'Object')}: {o.get('visual_description', '')}".strip()
+                for o in intel.objects_and_props[:8]
+            ]
+            parts.append("Key Props:\n" + "\n".join(obj_lines))
+        if intel.visual_continuity_rules:
+            parts.append("Continuity Rules: " + "; ".join(str(r) for r in intel.visual_continuity_rules[:6]))
+        return "\n".join(parts) or "(No additional bible context)"
+
+    @classmethod
+    def _describe_scene_batch(
+        cls,
+        batch: List[VisualScene],
+        all_scenes: List[VisualScene],
+        index_of: Dict[str, int],
+        bible_ctx: str,
+        engine: BaseInferenceEngine,
+        context_window: int = 3,
+    ) -> Dict[str, Dict[str, str]]:
+        """Requests concrete visual descriptions for one batch with ±context_window lines."""
+        first_idx = index_of[batch[0].scene_id]
+        last_idx = index_of[batch[-1].scene_id]
+        before = all_scenes[max(0, first_idx - context_window):first_idx]
+        after = all_scenes[last_idx + 1:last_idx + 1 + context_window]
+
+        ctx_before = "\n".join(f"  ({s.scene_id}) {s.narration_excerpt}" for s in before) or "  (start of story)"
+        ctx_after = "\n".join(f"  ({s.scene_id}) {s.narration_excerpt}" for s in after) or "  (end of story)"
+        target_lines = "\n".join(f"{s.scene_id}: {s.narration_excerpt}" for s in batch)
+
+        system_prompt = (
+            "You are a master visual storyboard director. For each numbered narration line, "
+            "design a concrete, distinct on-screen visual scene grounded in the Production Bibles. "
+            "NEVER repeat or copy the narration text. Return ONLY a valid JSON array."
+        )
+        user_prompt = f"""STORY & PRODUCTION BIBLE:
+{bible_ctx}
+
+RULES:
+1. Show the literal, concrete visual content of THAT narration line: specific subject, action, environment, lighting, weather, and named Bible props. NEVER write generic placeholders or echo the narration ("Depicts: ...").
+2. Ground characters, locations, and props in the Production Bible above whenever applicable, and vary locations accurately as the story moves (do NOT repeat the same location for unrelated lines).
+3. Abstract facts, numbers, dates, or transitions -> translate into one concrete, specific visual (e.g., ledgers, newspapers, maps, brass plaques, architecture, crowds, machinery) that fits the exact era and setting.
+4. Maintain continuity of location, wardrobe, lighting, and characters with neighbouring lines unless the narration shifts.
+5. NEVER include written text instructions, speech bubbles, split panels, or art-style/medium words (no "photorealistic", "3D", "cartoon", "illustration").
+6. Keep visual_description to 2-3 vivid present-tense sentences (35-65 words).
+
+CONTEXT BEFORE (read-only, do not output):
+{ctx_before}
+
+LINES TO STORYBOARD (answer EVERY scene_id):
+{target_lines}
+
+CONTEXT AFTER (read-only, do not output):
+{ctx_after}
+
+Return ONLY a JSON array of objects, one per target line:
+[{{"scene_id": "001", "environment": "exact Bible location or specific setting", "characters": ["Bible character name if present"], "visual_subject": "short concrete subject", "visual_idea": "one-line visual concept", "visual_description": "concrete present-tense visual scene", "camera_framing": "shot type & angle"}}]"""
+
+        raw = engine.generate_text(
+            prompt=user_prompt,
+            system_prompt=system_prompt,
+            temperature=0.3,
+            max_tokens=8192,
+        )
+        parsed = BaseInferenceEngine.repair_and_parse_json(raw)
+        items = parsed.get("items", parsed) if isinstance(parsed, dict) else parsed
+        if isinstance(parsed, dict) and not isinstance(items, list):
+            for v in parsed.values():
+                if isinstance(v, list):
+                    items = v
+                    break
+
+        wanted = {s.scene_id for s in batch}
+        out: Dict[str, Dict[str, Any]] = {}
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("scene_id", "")).strip()
+                if sid not in wanted and sid.isdigit():
+                    sid = f"{int(sid):03d}"
+                if sid in wanted and item.get("visual_description"):
+                    raw_chars = item.get("characters") or []
+                    if isinstance(raw_chars, str):
+                        raw_chars = [c.strip() for c in raw_chars.split(",") if c.strip()]
+                    out[sid] = {
+                        "environment": str(item.get("environment", "")).strip(),
+                        "characters": [str(c).strip() for c in raw_chars if str(c).strip()] if isinstance(raw_chars, list) else [],
+                        "visual_subject": str(item.get("visual_subject", "")).strip(),
+                        "visual_idea": str(item.get("visual_idea", "")).strip(),
+                        "visual_description": str(item.get("visual_description", "")).strip(),
+                        "camera_framing": str(item.get("camera_framing", "")).strip(),
+                    }
+        return out
+
+    @classmethod
+    def _derive_batch_size(cls, engine: BaseInferenceEngine, requested: int = 40) -> int:
+        """Derives storyboard batch size from the engine's current output token cap (up to 40 for Gemini)."""
+        cap = 950
+        accessor = getattr(engine, "current_effective_max_tokens", None)
+        if callable(accessor):
+            try:
+                cap = int(accessor(950))
+            except Exception:
+                cap = 950
+        # ~190 output tokens per storyboard scene JSON object
+        return max(2, min(int(requested), cap // 190))
+
+    @classmethod
+    def _write_visual_scenes_with_llm(
+        cls,
+        scenes: List[VisualScene],
+        story_intelligence: StoryIntelligence,
+        style_preset: Optional[VisualStylePreset],
+        engine: BaseInferenceEngine,
+        batch_size: int = 40,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        """Populates concrete visual descriptions on sliced scenes using batched LLM calls."""
+        bible_ctx = cls._format_bible_context(story_intelligence)
+        index_of = {s.scene_id: i for i, s in enumerate(scenes)}
+        results: Dict[str, Dict[str, Any]] = {}
+        total = len(scenes)
+
+        idx = 0
+        while idx < total:
+            if cancel_check and cancel_check():
+                return
+            step = cls._derive_batch_size(engine, batch_size)
+            batch = scenes[idx:idx + step]
+            try:
+                results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine))
+            except Exception as exc:
+                print(f"[Stage2VisualStoryboard] Batch {batch[0].scene_id}-{batch[-1].scene_id} failed: {exc}")
+            idx += len(batch)
+            if progress_callback:
+                progress_callback(min(idx, total), total, f"Writing storyboard scenes ({min(idx, total)}/{total})...")
+
+        # Retry passes for any scenes missed in pass 1 (progressively smaller batches)
+        for retry_cap in (10, 3):
+            missing = [s for s in scenes if s.scene_id not in results]
+            if not missing:
+                break
+            retry_idx = 0
+            while retry_idx < len(missing):
+                if cancel_check and cancel_check():
+                    return
+                step = min(retry_cap, cls._derive_batch_size(engine, retry_cap))
+                batch = missing[retry_idx:retry_idx + step]
+                try:
+                    results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine))
+                except Exception as exc:
+                    print(f"[Stage2VisualStoryboard] Retry batch failed: {exc}")
+                retry_idx += len(batch)
+                if progress_callback:
+                    progress_callback(len(results), total, f"Refining storyboard scenes ({len(results)}/{total})...")
+
+        for scene in scenes:
+            data = results.get(scene.scene_id)
+            if not data:
+                continue
+            if data.get("environment"):
+                scene.environment = data["environment"]
+                scene.location_id = data["environment"]
+            if data.get("characters"):
+                scene.character_ids = data["characters"]
+            if data.get("visual_subject"):
+                scene.visual_subject = data["visual_subject"]
+            if data.get("visual_idea"):
+                scene.visual_idea = data["visual_idea"]
+            if data.get("visual_description"):
+                scene.visual_description = data["visual_description"]
+            if data.get("camera_framing"):
+                scene.composition = data["camera_framing"]
 
