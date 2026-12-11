@@ -229,8 +229,8 @@ class CloudJobWorker(QThread):
                 self.job_cancelled.emit()
                 return
 
-            batch_size = 45 if gemini_pool.has_keys() else max(1, min(config.batch_size, 15))
-            engine_label = "Gemini Pool (45/batch, Groq fallback)" if gemini_pool.has_keys() else "Groq Pool"
+            batch_size = 15 if gemini_pool.has_keys() else max(1, min(config.batch_size, 15))
+            engine_label = "Gemini Pool (15/batch, Groq fallback)" if gemini_pool.has_keys() else "Groq Pool"
 
             self.stage_changed.emit(f"Stage 3/4 [{engine_label}]: Generating prompts adhering strictly to '{style_preset.name}'...")
             self.progress_updated.emit(ProgressInfo(

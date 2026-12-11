@@ -411,13 +411,16 @@ INSTRUCTIONS:
 """
 
         # Retry loop
+        cap_accessor = getattr(engine, "current_effective_max_tokens", None)
+        engine_cap = int(cap_accessor(950)) if callable(cap_accessor) else 4000
+        req_max_tokens = min(engine_cap, len(batch) * 450 + 300)
         for attempt in range(max_retries + 1):
             try:
                 raw_response = engine.generate_text(
                     prompt=user_prompt,
                     system_prompt=system_prompt,
                     temperature=0.3,
-                    max_tokens=len(batch) * PROMPT_TOKENS_PER_SCENE + 80
+                    max_tokens=req_max_tokens
                 )
 
                 items = robust_extract_scenes_from_llm_output(raw_response)
