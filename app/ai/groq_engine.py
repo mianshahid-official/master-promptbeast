@@ -159,7 +159,13 @@ class GroqMultiKeyManager:
         return (best_key, wait_needed)
 
     def _auto_load_keys(self):
-        # 1. Check environment variables
+        try:
+            from app.config.settings import load_dotenv_file
+            load_dotenv_file()
+        except Exception:
+            pass
+
+        # 1. Check environment variables (.env)
         env_keys = os.environ.get("GROQ_API_KEYS") or os.environ.get("GROQ_API_KEY")
         if env_keys:
             for k in env_keys.split(","):
@@ -180,25 +186,6 @@ class GroqMultiKeyManager:
                 self.keys.append(cfg.api_key.strip())
         except Exception:
             pass
-
-        # 3. Check known text files in workspace and repository root
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        candidate_files = [
-            base_dir / "groq api.txt",
-            Path.cwd() / "groq api.txt",
-            Path("groq api.txt"),
-            Path("../groq api.txt"),
-        ]
-        for cf in candidate_files:
-            if cf.exists():
-                try:
-                    with open(cf, "r", encoding="utf-8") as f:
-                        for line in f:
-                            line = line.strip()
-                            if line.startswith("gsk_") and line not in self.keys:
-                                self.keys.append(line)
-                except Exception:
-                    pass
 
     def rotate_key(self) -> str:
         """Rotates to the next available API key in the pool."""
@@ -314,7 +301,7 @@ class GroqEngine(BaseInferenceEngine):
                     "error_type": "KeyExhaustionError",
                     "response_parse_status": "N/A"
                 })
-                raise RuntimeError("No Groq API keys available. Please check groq api.txt or settings.")
+                raise RuntimeError("No Groq API keys available. Please check .env or Settings.")
 
             key_id = f"...{key[-6:]}"
 

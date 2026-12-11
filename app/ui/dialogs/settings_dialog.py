@@ -98,7 +98,7 @@ class SettingsDialog(QDialog):
         key_count = len(self.raw_api_keys)
         info_lbl = QLabel(
             f"<b>Active Key Pool:</b> {key_count} Groq API keys loaded from "
-            f"<code>d:/AntiGravity/groq api.txt</code>.<br>"
+            f"<code>.env</code>.<br>"
             "Keys are automatically rotated in round-robin fashion with instant failover on rate limits (429)."
         )
         info_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; line-height: 1.4;")
@@ -558,12 +558,6 @@ class SettingsDialog(QDialog):
             self.settings.api_keys = list(self.raw_api_keys)
             groq = get_groq_engine()
             groq.api_keys = list(self.raw_api_keys)
-            groq_file = Path("d:/AntiGravity/groq api.txt")
-            if groq_file.exists():
-                try:
-                    groq_file.write_text("\n".join(self.raw_api_keys), encoding="utf-8")
-                except Exception:
-                    pass
 
         # Capture and persist Gemini key pool
         self._capture_gemini_keys_from_editor()
@@ -572,6 +566,11 @@ class SettingsDialog(QDialog):
         self.settings.gemini_model = self.gemini_model_combo.currentText()
         get_gemini_engine().api_keys = list(self.raw_gemini_keys)
         get_gemini_engine().default_model = self.settings.gemini_model
+
+        try:
+            SettingsManager.save_env_keys(groq_keys=self.raw_api_keys, gemini_keys=self.raw_gemini_keys)
+        except Exception:
+            pass
 
         self.settings.default_model = self.model_combo.currentText()
         self.settings.default_min_duration = self.min_spin.value()

@@ -74,6 +74,12 @@ class GeminiKeyPool:
             return (self.keys[best_idx], max(0.1, min_ready - now))
 
     def _auto_load_keys(self):
+        try:
+            from app.config.settings import load_dotenv_file
+            load_dotenv_file()
+        except Exception:
+            pass
+
         env_keys = os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY")
         if env_keys:
             for k in env_keys.split(","):
@@ -95,22 +101,6 @@ class GeminiKeyPool:
                     self.keys.append(k)
         except Exception:
             pass
-
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        candidate_files = [
-            base_dir / "gemini api.txt",
-            Path.cwd() / "gemini api.txt",
-            Path("d:/AntiGravity/gemini api.txt"),
-        ]
-        for fpath in candidate_files:
-            if fpath.exists():
-                try:
-                    for line in fpath.read_text(encoding="utf-8").splitlines():
-                        k = line.strip()
-                        if k and not k.startswith("#") and k not in self.keys:
-                            self.keys.append(k)
-                except Exception:
-                    pass
 
 
 class GeminiEngine:

@@ -364,7 +364,7 @@ Return ONLY a JSON array of objects, one per target line:
             prompt=user_prompt,
             system_prompt=system_prompt,
             temperature=0.3,
-            max_tokens=8192,
+            max_tokens=16384,
         )
         parsed = BaseInferenceEngine.repair_and_parse_json(raw)
         items = parsed.get("items", parsed) if isinstance(parsed, dict) else parsed
@@ -398,8 +398,8 @@ Return ONLY a JSON array of objects, one per target line:
         return out
 
     @classmethod
-    def _derive_batch_size(cls, engine: BaseInferenceEngine, requested: int = 40) -> int:
-        """Derives storyboard batch size from the engine's current output token cap (up to 40 for Gemini)."""
+    def _derive_batch_size(cls, engine: BaseInferenceEngine, requested: int = 30) -> int:
+        """Derives storyboard batch size from the engine's current output token cap (up to 30 for Gemini)."""
         cap = 950
         accessor = getattr(engine, "current_effective_max_tokens", None)
         if callable(accessor):
@@ -417,7 +417,7 @@ Return ONLY a JSON array of objects, one per target line:
         story_intelligence: StoryIntelligence,
         style_preset: Optional[VisualStylePreset],
         engine: BaseInferenceEngine,
-        batch_size: int = 40,
+        batch_size: int = 30,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:

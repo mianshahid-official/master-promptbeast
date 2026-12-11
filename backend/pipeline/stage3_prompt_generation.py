@@ -174,21 +174,21 @@ class Stage3PromptGeneration:
                 progress_callback(100.0, "All scenes are approved. No prompt regeneration needed.")
             return storyboard
 
-        # Process in batches. The batch size is derived from the engine's
-        # effective output cap and the measured per-prompt cost, so a batch
-        # always fits in the output budget (never truncate to fit).
-        batch_sz = derive_stage3_batch_size(engine, batch_size)
-        total_batches = (total_to_process + batch_sz - 1) // batch_sz
-
-        # Pass 1: Run through all batches. If a batch fails or is missing a scene,
-        # skip/postpone it and continue generating subsequent batches.
-        for b_idx in range(total_batches):
-            batch = scenes_to_process[b_idx * batch_sz : (b_idx + 1) * batch_sz]
-            batch_num = b_idx + 1
-            pct = round(10.0 + (b_idx / total_batches) * 75.0, 1)
+        # Process in adaptive batches. Derives batch size dynamically per iteration
+        # so if a GeminiFirstFallbackEngine exhausts Gemini keys and falls back to Groq,
+        # subsequent batches immediately adapt to Groq's smaller output budget.
+        cursor = 0
+        batch_num = 0
+        while cursor < total_to_process:
+            batch_sz = derive_stage3_batch_size(engine, batch_size)
+            batch = scenes_to_process[cursor : cursor + batch_sz]
+            batch_num += 1
+            est_remaining = (total_to_process - cursor + batch_sz - 1) // batch_sz
+            est_total_batches = (batch_num - 1) + est_remaining
+            pct = round(10.0 + (cursor / total_to_process) * 70.0, 1)
 
             if progress_callback:
-                progress_callback(pct, f"Generating prompts: batch {batch_num}/{total_batches} ({len(batch)} scenes)...")
+                progress_callback(pct, f"Generating prompts: batch {batch_num}/{est_total_batches} ({len(batch)} scenes)...")
 
             cls._generate_batch_with_retry(
                 engine=engine,
@@ -206,19 +206,23 @@ class Stage3PromptGeneration:
                 max_retries=1,
                 raise_on_failure=False
             )
+            cursor += len(batch)
 
         # Pass 2: Retry pass for any skipped / missing scenes from Pass 1
         missing_scenes = [s for s in scenes_to_process if not (s.prompt and s.prompt.strip())]
         if missing_scenes:
             total_missing = len(missing_scenes)
-            for m_idx, sc in enumerate(missing_scenes):
-                pct = round(80.0 + ((m_idx + 1) / total_missing) * 8.0, 1)
+            m_cursor = 0
+            while m_cursor < total_missing:
+                retry_sz = min(2, derive_stage3_batch_size(engine, 2))
+                r_batch = missing_scenes[m_cursor : m_cursor + retry_sz]
+                pct = round(80.0 + (min(m_cursor + len(r_batch), total_missing) / total_missing) * 8.0, 1)
                 if progress_callback:
-                    progress_callback(pct, f"Retrying skipped scene {m_idx + 1}/{total_missing} (Scene #{sc.scene_id})...")
+                    progress_callback(pct, f"Retrying skipped scenes {m_cursor + 1}-{m_cursor + len(r_batch)}/{total_missing}...")
 
                 cls._generate_batch_with_retry(
                     engine=engine,
-                    batch=[sc],
+                    batch=r_batch,
                     system_prompt=system_prompt,
                     style_name=style_name,
                     style_id=target_style_id,
@@ -232,6 +236,7 @@ class Stage3PromptGeneration:
                     max_retries=2,
                     raise_on_failure=False
                 )
+                m_cursor += len(r_batch)
 
         # Second QC Pass: Detect duplicate/similar prompts, under-detailed prompts (<145w),
         # or Bible mismatches, and rewrite them to be accurate to narration & Bibles.

@@ -16,6 +16,34 @@ from app.config.constants import (
 )
 
 
+def load_dotenv_file(override: bool = False) -> Path:
+    """Loads key=value pairs from .env in repo root (or CWD) into os.environ."""
+    base_dir = Path(__file__).resolve().parent.parent.parent
+    candidates = [base_dir / ".env", Path.cwd() / ".env"]
+    env_path = candidates[0]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            env_path = cand
+            try:
+                for raw_line in cand.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k:
+                        if override or k not in os.environ or not os.environ[k]:
+                            os.environ[k] = v
+            except Exception:
+                pass
+            break
+    return env_path
+
+
+load_dotenv_file()
+
+
 def get_default_workspace_dir() -> Path:
     base_dir = Path(__file__).resolve().parent.parent.parent
     proj_dir = base_dir / "projects"
@@ -120,23 +148,22 @@ class SettingsManager:
                     settings.api_key = settings.api_keys[0].strip()
                 settings.api_key = settings.api_keys[0].strip()
 
-            # Auto-discover from local groq api.txt if keys are still empty
+            load_dotenv_file()
+
+            # Auto-discover from .env / environment variables if keys are still empty
             if not settings.api_keys:
-                candidate_api_files = [
-                    base_dir / "groq api.txt",
-                    Path.cwd() / "groq api.txt",
-                ]
-                for caf in candidate_api_files:
-                    if caf.exists():
-                        try:
-                            with open(caf, "r", encoding="utf-8") as f:
-                                k_list = [ln.strip() for ln in f if ln.strip().startswith("gsk_")]
-                                if k_list:
-                                    settings.api_keys = k_list
-                                    settings.api_key = k_list[0]
-                                    break
-                        except Exception:
-                            pass
+                env_groq = os.environ.get("GROQ_API_KEYS") or os.environ.get("GROQ_API_KEY") or ""
+                k_list = [k.strip() for k in env_groq.split(",") if k.strip().startswith("gsk_")]
+                if k_list:
+                    settings.api_keys = k_list
+                    settings.api_key = k_list[0]
+
+            if not settings.gemini_api_keys:
+                env_gem = os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY") or ""
+                g_list = [k.strip() for k in env_gem.split(",") if k.strip()]
+                if g_list:
+                    settings.gemini_api_keys = g_list
+                    settings.gemini_api_key = g_list[0]
 
             cls.save_settings(settings)
             return settings
@@ -144,6 +171,49 @@ class SettingsManager:
             fallback = AppSettings(workspace_directory=default_ws)
             cls.save_settings(fallback)
             return fallback
+
+    @classmethod
+    def save_env_keys(cls, groq_keys: Optional[List[str]] = None, gemini_keys: Optional[List[str]] = None) -> Path:
+        """Persists GROQ_API_KEYS and GEMINI_API_KEYS to the project .env file and updates os.environ."""
+        base_dir = Path(__file__).resolve().parent.parent.parent
+        env_path = base_dir / ".env"
+        existing_lines: List[str] = []
+        if env_path.exists():
+            try:
+                existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+            except Exception:
+                existing_lines = []
+
+        updates: Dict[str, str] = {}
+        if groq_keys is not None:
+            cleaned_g = [k.strip() for k in groq_keys if k and k.strip()]
+            updates["GROQ_API_KEYS"] = ",".join(cleaned_g)
+            os.environ["GROQ_API_KEYS"] = updates["GROQ_API_KEYS"]
+        if gemini_keys is not None:
+            cleaned_m = [k.strip() for k in gemini_keys if k and k.strip()]
+            updates["GEMINI_API_KEYS"] = ",".join(cleaned_m)
+            os.environ["GEMINI_API_KEYS"] = updates["GEMINI_API_KEYS"]
+
+        out_lines: List[str] = []
+        written_keys = set()
+        for raw_line in existing_lines:
+            stripped = raw_line.strip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                k = stripped.split("=", 1)[0].strip()
+                if k in updates:
+                    out_lines.append(f"{k}={updates[k]}")
+                    written_keys.add(k)
+                    continue
+            out_lines.append(raw_line)
+
+        if not out_lines:
+            out_lines.append("# PromptBeast API Keys (kept local; excluded by .gitignore)")
+        for k, v in updates.items():
+            if k not in written_keys:
+                out_lines.append(f"{k}={v}")
+
+        env_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        return env_path
 
     @classmethod
     def save_settings(cls, settings: AppSettings) -> None:

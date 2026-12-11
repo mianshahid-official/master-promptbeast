@@ -79,17 +79,6 @@ class SettingsProfilesPage(QWidget):
                     self.raw_api_keys.append(k.strip())
         except Exception:
             pass
-        project_root = Path(__file__).resolve().parent.parent.parent.parent
-        api_file = project_root / "groq api.txt"
-        if api_file.exists():
-            try:
-                with open(api_file, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line.startswith("gsk_") and line not in self.raw_api_keys:
-                            self.raw_api_keys.append(line)
-            except Exception:
-                pass
 
     def _load_gemini_keys(self):
         self.raw_gemini_keys = []
@@ -107,16 +96,6 @@ class SettingsProfilesPage(QWidget):
                     self.raw_gemini_keys.append(k.strip())
         except Exception:
             pass
-        project_root = Path(__file__).resolve().parent.parent.parent.parent
-        gem_file = project_root / "gemini api.txt"
-        if gem_file.exists():
-            try:
-                for line in gem_file.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line and not line.startswith("#") and line not in self.raw_gemini_keys:
-                        self.raw_gemini_keys.append(line)
-            except Exception:
-                pass
 
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
@@ -254,7 +233,7 @@ class SettingsProfilesPage(QWidget):
         key_count = len(self.raw_api_keys)
         info_lbl = QLabel(
             f"<b>Active Key Pool:</b> {key_count} Groq API keys loaded from "
-            f"<code>groq api.txt</code> and app settings.<br>"
+            f"<code>.env</code> and app settings.<br>"
             "Keys are rotated round-robin automatically with instant failover on rate limits (429)."
         )
         info_lbl.setStyleSheet("color: #A0A0A0; font-size: 11px; line-height: 1.4;")
@@ -511,15 +490,6 @@ class SettingsProfilesPage(QWidget):
         except Exception as ex:
             print(f"[Settings] groq engine set_api_keys notice: {ex}")
 
-        # Also persist directly to local groq api.txt in project root
-        try:
-            base_dir = Path(__file__).resolve().parent.parent.parent.parent
-            api_file = base_dir / "groq api.txt"
-            with open(api_file, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + ("\n" if lines else ""))
-        except Exception as ex:
-            print(f"[Settings] groq api.txt write notice: {ex}")
-
         # 4. Update Gemini Model & Key Pool
         chosen_gem_model = self.gemini_model_combo.currentData()
         if chosen_gem_model:
@@ -537,13 +507,11 @@ class SettingsProfilesPage(QWidget):
         except Exception as ex:
             print(f"[Settings] gemini engine set_api_keys notice: {ex}")
 
+        # Persist both pools directly to .env (and user_settings.json)
         try:
-            base_dir = Path(__file__).resolve().parent.parent.parent.parent
-            gem_file = base_dir / "gemini api.txt"
-            with open(gem_file, "w", encoding="utf-8") as f:
-                f.write("\n".join(gem_lines) + ("\n" if gem_lines else ""))
+            SettingsManager.save_env_keys(groq_keys=lines, gemini_keys=gem_lines)
         except Exception as ex:
-            print(f"[Settings] gemini api.txt write notice: {ex}")
+            print(f"[Settings] .env write notice: {ex}")
 
         SettingsManager.save_settings(self.settings)
         self.settings_saved.emit(self.settings)

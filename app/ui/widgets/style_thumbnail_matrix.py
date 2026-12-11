@@ -27,6 +27,7 @@ ALLOWED_STYLE_ORDER = [
     ("3d_red_blue_stickman", "Red & Blue Stickman", "3D Animation"),
     ("whatif_flat_vector", "What If Flat Vector", "2D Minimalist Vector"),
     ("century_old_photograph", "Century-Old Photograph", "Historical Archival"),
+    ("wildlife_flat_2d", "Wildlife 2D + Watercolor", "2D Watercolor Doc"),
 ]
 
 
@@ -125,6 +126,7 @@ class StyleThumbnailCard(QFrame):
             "whatif_flat_vector": "02_whatif_flat_vector_ai_prompt.txt",
             "century_old_photograph": "03_century_old_photograph_ai_prompt.txt",
             "3d_red_blue_stickman": "05_3d_red_blue_stickman_ai_prompt.txt",
+            "wildlife_flat_2d": "06_wildlife_flat_2d_ai_prompt.txt",
         }
         filename = prompt_map.get(self.style_id, "01_zombie_survival_ai_prompt.txt")
         target_path = prompts_dir / filename
@@ -288,6 +290,8 @@ class StyleThumbnailMatrix(QWidget):
             sid = "century_old_photograph"
         elif sid in ("stick_figure", "stickman", "red_blue_stickman_3d", "3d_red_blue_stickman", "red_and_blue", "red_blue"):
             sid = "3d_red_blue_stickman"
+        elif sid in ("wildlife", "wildlife_flat_2d", "nature", "animals", "birds", "bugs"):
+            sid = "wildlife_flat_2d"
         else:
             sid = "zombie_survival"
 

@@ -33,7 +33,7 @@ from app.ai.schemas import (
     SceneRegenerateRequest,
     SceneRegenerateResponse,
 )
-from backend.inference.engine import GroqInferenceEngine, GeminiInferenceEngine
+from backend.inference.engine import GroqInferenceEngine, GeminiInferenceEngine, GeminiFirstFallbackEngine
 from app.ai.gemini_engine import get_gemini_engine
 from backend.pipeline.stage1_story_intelligence import Stage1StoryIntelligence, Stage1Analyzer
 from backend.pipeline.stage2_visual_storyboard import Stage2VisualStoryboard
@@ -101,6 +101,7 @@ class CloudJobWorker(QThread):
             engine = GroqInferenceEngine(model_name=model_name)
             gemini_pool = get_gemini_engine()
             large_engine = GeminiInferenceEngine() if gemini_pool.has_keys() else engine
+            prompt_engine = GeminiFirstFallbackEngine(groq_model_name=model_name) if gemini_pool.has_keys() else engine
 
             # Resolve Presets
             subject_preset = PresetManager.get_subject_by_id(self.request.subject_id)
@@ -228,14 +229,15 @@ class CloudJobWorker(QThread):
                 self.job_cancelled.emit()
                 return
 
-            batch_size = max(1, min(config.batch_size, 15))
+            batch_size = 45 if gemini_pool.has_keys() else max(1, min(config.batch_size, 15))
+            engine_label = "Gemini Pool (45/batch, Groq fallback)" if gemini_pool.has_keys() else "Groq Pool"
 
-            self.stage_changed.emit(f"Stage 3/4: Generating prompts adhering strictly to '{style_preset.name}'...")
+            self.stage_changed.emit(f"Stage 3/4 [{engine_label}]: Generating prompts adhering strictly to '{style_preset.name}'...")
             self.progress_updated.emit(ProgressInfo(
                 stage=JobStage.PROMPT_GENERATION,
                 status=JobStatus.RUNNING,
                 progress_percentage=50.0,
-                message=f"Generating image prompts adhering to '{style_preset.name}'...",
+                message=f"Generating image prompts ({engine_label}) adhering to '{style_preset.name}'...",
                 total_scenes_target=total_scenes
             ))
 
@@ -257,7 +259,7 @@ class CloudJobWorker(QThread):
                 visual_style_id=self.request.visual_style_id,
                 custom_style=self.request.custom_style,
                 batch_size=batch_size,
-                engine=engine,
+                engine=prompt_engine,
                 progress_callback=_on_prompt_batch_progress,
                 allow_partial=True
             )
@@ -333,6 +335,7 @@ class SceneRegenerateWorker(QThread):
             engine = GroqInferenceEngine(model_name=model_name)
             gemini_pool = get_gemini_engine()
             large_engine = GeminiInferenceEngine() if gemini_pool.has_keys() else engine
+            prompt_engine = GeminiFirstFallbackEngine(groq_model_name=model_name) if gemini_pool.has_keys() else engine
 
             subject_preset = PresetManager.get_subject_by_id(self.request.subject_id)
             if not subject_preset:
