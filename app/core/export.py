@@ -300,13 +300,6 @@ class StoryboardExporter:
         with open(prompts_only_file, "w", encoding="utf-8") as f:
             f.write(cls.export_to_prompts_only(scenes, thumbnail_prompt=thumbnail_prompt))
 
-        # Also keep a copy in workspace root
-        try:
-            with open("prompts_only.txt", "w", encoding="utf-8") as f:
-                f.write(cls.export_to_prompts_only(scenes, thumbnail_prompt=thumbnail_prompt))
-        except Exception:
-            pass
-
         return {
             "text": str(txt_file),
             "timeline_json": str(timeline_json_file),

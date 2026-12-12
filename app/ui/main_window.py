@@ -2960,22 +2960,15 @@ class MainWindow(QMainWindow):
                     narration=self.project.state.narration
                 )
 
-            # 1. Save clean prompts_only.txt & image_prompts.txt to workspace root
+            # 1. Copy canonical image generation payload to Windows clipboard (never pollute repo root)
             try:
                 prompts_clean = StoryboardExporter.export_to_prompts_only(resp.scenes)
-                with open("prompts_only.txt", "w", encoding="utf-8") as pf:
-                    pf.write(prompts_clean + "\n")
-                full_text = StoryboardExporter.export_to_text(resp.scenes)
-                with open("image_prompts.txt", "w", encoding="utf-8") as ipf:
-                    ipf.write(full_text)
-
-                # Automatically copy canonical image generation payload to Windows clipboard
                 if prompts_clean and prompts_clean.strip():
                     from app.core.export import copy_to_system_clipboard
                     copy_to_system_clipboard(prompts_clean.strip())
                     print(f"[Clipboard] Automatically copied {len(resp.scenes)} scene prompts to Windows clipboard.")
             except Exception as e:
-                print(f"[Export] Root export notice: {e}")
+                print(f"[Export] Clipboard notice: {e}")
 
             # 2. Resolve project directory and auto-configure project images folder
             if not self.project.project_dir:
@@ -3364,11 +3357,9 @@ class MainWindow(QMainWindow):
                 self.prompt_grid.update_single_scene(scene)
             self.statusBar().showMessage(f"✅ Scene #{scene.scene_id} prompt generated successfully!", 6000)
 
-            # Update exports and save project
+            # Update exports inside project folder only (never pollute repo root)
             try:
                 prompts_clean = StoryboardExporter.export_to_prompts_only(self.project.state.scenes)
-                with open("prompts_only.txt", "w", encoding="utf-8") as pf:
-                    pf.write(prompts_clean + "\n")
                 if self.project.project_dir:
                     p_dir = Path(self.project.project_dir)
                     with open(p_dir / "prompts_only.txt", "w", encoding="utf-8") as pf:

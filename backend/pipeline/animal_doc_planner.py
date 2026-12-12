@@ -146,7 +146,12 @@ def enforce_quotas_spacing_and_durations(
         if vt not in TYPED_VISUAL_TYPES or vt == "motion_clip":
             vt = "still_image"
         if float(sc.start) < HOOK_SECONDS and vt in DATA_MAP_TYPES:
-            if not _has_explicit_number(sc.narration_excerpt):
+            # Allow opening hook animated clip whenever it has a verifiable number OR (for maps) a real place/spread word
+            txt_check = f"{sc.narration_excerpt} {getattr(sc, 'data_hint', '')}".lower()
+            has_place = any(w in txt_check for w in _SPREAD_WORDS)
+            if vt in MAP_TYPES and not has_place:
+                vt = "still_image"
+            elif vt in DATA_CHART_TYPES and not _has_explicit_number(sc.narration_excerpt):
                 vt = "still_image"
         if vt in DATA_CHART_TYPES and not _has_explicit_number(f"{sc.narration_excerpt} {getattr(sc, 'data_hint', '')}"):
             vt = "still_image"

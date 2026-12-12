@@ -254,29 +254,27 @@ class CloudJobWorker(QThread):
                 )
                 self.scenes_streamed.emit(list(planned_scenes))
 
-                # Stage 2.6: Automatically render bar/chart/data_card/map MP4 clips via MAPTEMP_PATH
+                # Stage 2.6: Render bar/chart/data_card/map MP4 clips IN PARALLEL with Stage 3 prompt expansion
+                clip_thread = None
+                clip_result_holder = {}
                 if p_dir and not self._is_cancelled:
+                    import threading
                     from backend.pipeline.stage2c_clip_render import Stage2CClipRender
 
-                    def _on_render_clip_progress(pct: float, msg: str):
-                        self.stage_changed.emit(msg)
-                        self.progress_updated.emit(ProgressInfo(
-                            stage=JobStage.VISUAL_STORYBOARD,
-                            status=JobStatus.RUNNING,
-                            progress_percentage=49.0 + (pct / 100.0) * 10.0,
-                            message=msg,
-                            total_scenes_target=total_scenes,
-                        ))
+                    def _run_clips_parallel():
+                        def _on_render_clip_progress(pct: float, msg: str):
+                            self.stage_changed.emit(f"[Clips] {msg}")
 
-                    clip_result = Stage2CClipRender.render_clips(
-                        scenes=planned_scenes,
-                        project_dir=p_dir,
-                        progress_callback=_on_render_clip_progress,
-                        cancel_check=lambda: self._is_cancelled,
-                    )
-                    if clip_result.get("failed_scenes"):
-                        self.clip_failures_reported.emit(clip_result["failed_scenes"])
-                    self.scenes_streamed.emit(list(planned_scenes))
+                        res = Stage2CClipRender.render_clips(
+                            scenes=planned_scenes,
+                            project_dir=p_dir,
+                            progress_callback=_on_render_clip_progress,
+                            cancel_check=lambda: self._is_cancelled,
+                        )
+                        clip_result_holder["result"] = res
+
+                    clip_thread = threading.Thread(target=_run_clips_parallel, daemon=True)
+                    clip_thread.start()
 
             # -------------------------------------------------------------
             # STAGE 3: Image Prompt Generation
@@ -319,6 +317,17 @@ class CloudJobWorker(QThread):
                 progress_callback=_on_prompt_batch_progress,
                 allow_partial=True
             )
+
+            # Wait for parallel clip rendering to finish before completing the job
+            if "clip_thread" in locals() and clip_thread is not None and clip_thread.is_alive():
+                self.stage_changed.emit("Finalizing parallel map/chart/bar clip renders...")
+                clip_thread.join()
+            if "clip_result_holder" in locals():
+                clip_res = clip_result_holder.get("result") or {}
+                if clip_res.get("failed_scenes"):
+                    self.clip_failures_reported.emit(clip_res["failed_scenes"])
+                if clip_res.get("rendered", 0) > 0:
+                    self.scenes_streamed.emit(list(final_scenes))
             self.scenes_streamed.emit(list(final_scenes))
 
             error_count = sum(1 for s in final_scenes if getattr(s, "generation_status", "") == "error" or not (s.prompt and s.prompt.strip()))

@@ -15,7 +15,7 @@ Given a batch of numbered narration lines, surrounding context, and Production B
 DECISION RULES (STRICT):
 - Promote a scene to bar_chart / chart / data_card / map_spread / territory_markers ONLY when that exact narration line states a concrete number, comparison, trend, origin point, spread, or territory a viewer must see to believe.
 - NEVER fabricate numbers, years, places, or sources. If the script doesn't state it, keep visual_type as "still_image".
-- Hook (first ~30 seconds of narration): use still_image ONLY, unless the hook itself states a headline number.
+- Opening / Hook (first ~30 seconds of narration): if the opening line contains a concrete headline number, date, or strong geographic place/origin, you MAY start the video with an animated data_card / bar_chart / map_spread / territory_markers hook; otherwise keep it still_image.
 - Do NOT place two data/map scenes back-to-back. Vary chart forms (bar_chart, chart, data_card, map_spread, territory_markers).
 - Every data visual uses German title, German labels (including year/category labels under EVERY bar), and a German source line ("Quelle: ...").
 - For still_image / motion_clip: describe ONLY photorealistic real-camera wildlife photography (natural dawn/dusk/overcast light, shallow depth of field, muted natural colors, German habitats like rooftops, Harz forest, Alpine cliffs, river meadows; wide shots, macro details like paws/beaks/tracks, people ONLY distant or back-to-camera). NEVER include cartoon, illustration, CGI, or baked-in text words.
