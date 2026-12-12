@@ -56,6 +56,7 @@ class CloudJobWorker(QThread):
     analysis_ready = Signal(object)    # StoryAnalysis
     planning_ready = Signal(object, list) # (StoryAnalysis, List[VisualScene])
     job_completed = Signal(object)     # JobStatusResponse
+    clip_failures_reported = Signal(list)
     job_failed = Signal(str, str)      # (user_facing_error, technical_details)
     job_cancelled = Signal()
 
@@ -267,13 +268,14 @@ class CloudJobWorker(QThread):
                             total_scenes_target=total_scenes,
                         ))
 
-                    Stage2CClipRender.render_clips(
+                    clip_result = Stage2CClipRender.render_clips(
                         scenes=planned_scenes,
                         project_dir=p_dir,
                         progress_callback=_on_render_clip_progress,
                         cancel_check=lambda: self._is_cancelled,
-                        include_motion_clips=False,
                     )
+                    if clip_result.get("failed_scenes"):
+                        self.clip_failures_reported.emit(clip_result["failed_scenes"])
                     self.scenes_streamed.emit(list(planned_scenes))
 
             # -------------------------------------------------------------

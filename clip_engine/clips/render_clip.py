@@ -233,6 +233,52 @@ def _render_datacard_bars(spec: Dict[str, Any], out_path: Path) -> None:
         })
 
     dur, n_frames, ts = _scale_duration(spec)
+
+    # Guard against incompatible-unit comparisons (e.g., '1.020 Schadensfälle' vs '850.000 Schaden (Euro)'):
+    # render as crisp side-by-side dual stat cards instead of a distorted bar sliver.
+    def _has_currency_or_pct(lbl: str) -> bool:
+        lo = (lbl or "").lower()
+        return any(u in lo for u in ("euro", "eur", "€", "prozent", "%", "meter", "km", "hektar"))
+
+    if len(parsed_bars) == 2 and (
+        _has_currency_or_pct(parsed_bars[0]["label_de"]) != _has_currency_or_pct(parsed_bars[1]["label_de"])
+    ):
+        f_title = _load_font("Inter-SemiBold.otf", 52 if len(title) < 42 else 44)
+        f_big = _load_font("Inter-ExtraBold.otf", 112)
+        f_lbl = _load_font("Inter-SemiBold.otf", 36)
+        f_src = _load_font("Inter-Medium.otf", 26)
+        proc = _open_ffmpeg(out_path, pix_fmt="rgb24")
+        assert proc.stdin is not None
+        try:
+            for i in range(n_frames):
+                t = i / FPS
+                img = Image.new("RGBA", (W, H), (*BG_RGB, 255))
+                draw = ImageDraw.Draw(img, "RGBA")
+                _draw_centered_text(draw, title, f_title, W / 2, 160, IVORY, smoothstep(seg(t, 0.10 * ts, 0.45 * ts)))
+
+                for idx, b in enumerate(parsed_bars):
+                    cx = 540 if idx == 0 else 1380
+                    b_t0 = (0.35 + idx * 0.30) * ts
+                    p = ease_out_quart(seg(t, b_t0, b_t0 + 1.15 * ts))
+                    a = smoothstep(seg(t, b_t0, b_t0 + 0.25 * ts))
+                    # Subtle brand card panel
+                    card_col = (20, 32, 56, int(215 * a))
+                    border_col = (*GOLD_B, int(190 * a)) if idx == 0 else (*BASE_C, int(180 * a))
+                    draw.rounded_rectangle([cx - 330, 310, cx + 330, 740], radius=22, fill=card_col, outline=border_col, width=3)
+                    txt = b["display_de"] if p >= 0.985 else fmt_de(b["value"] * p)
+                    num_col = GOLD_B if idx == 0 else IVORY
+                    _draw_centered_text(draw, txt, f_big, cx, 490, num_col, a)
+                    _draw_centered_text(draw, b["label_de"], f_lbl, cx, 625, IVORY, a)
+
+                _draw_centered_text(draw, source, f_src, W / 2, 930, MUTED, smoothstep(seg(t, 1.10 * ts, 1.55 * ts)))
+                proc.stdin.write(img.convert("RGB").tobytes())
+        finally:
+            proc.stdin.close()
+            rc = proc.wait()
+            if rc != 0:
+                raise RuntimeError(f"ffmpeg failed with exit code {rc} rendering {out_path}")
+        return
+
     max_val = max(max(b["value"] for b in parsed_bars), 1e-6)
 
     f_title = _load_font("Inter-SemiBold.otf", 52 if len(title) < 42 else 44)
@@ -249,13 +295,13 @@ def _render_datacard_bars(spec: Dict[str, Any], out_path: Path) -> None:
     total_w = count * bar_w + (count - 1) * gap
     start_x = (W - total_w) / 2.0
 
-    # Schedule staggered bar growth inside active window
+    # Schedule staggered bar growth inside active window; fade source in early (~45% of clip)
     t_title_in = 0.12 * ts
     t_title_end = 0.48 * ts
     t_bars_start = 0.50 * ts
     t_bars_end = 2.65 * ts
-    t_src_in = 2.80 * ts
-    t_src_end = 3.25 * ts
+    t_src_in = 1.25 * ts
+    t_src_end = 1.70 * ts
     span = max(0.3, t_bars_end - t_bars_start)
     per_bar = span / max(1, count)
 
@@ -451,7 +497,7 @@ def _render_data_card(spec: Dict[str, Any], out_path: Path) -> None:
             a_lbl = smoothstep(seg(t, 1.45 * ts, 1.95 * ts))
             _draw_centered_text(draw, label, f_lbl, W / 2, 685, IVORY, a_lbl)
 
-            a_src = smoothstep(seg(t, 2.70 * ts, 3.20 * ts))
+            a_src = smoothstep(seg(t, 1.20 * ts, 1.65 * ts))
             _draw_centered_text(draw, source, f_src, W / 2, 945, MUTED, a_src)
 
             proc.stdin.write(img.convert("RGB").tobytes())

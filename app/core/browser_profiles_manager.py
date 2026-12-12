@@ -272,7 +272,7 @@ class BrowserProfilesManager:
 
         google_url = "https://accounts.google.com"
         gemini_url = "https://gemini.google.com/app"
-        bulk_canvas_url = "https://share.gemini.google/cTnZQ3bpoER7"
+        bulk_canvas_url = "https://gemini.google.com/share/a22f6684f296?social_preview=true&skid=b226e622-7bee-4c18-b0eb-c79c902677ad"
 
         cmd = [
             chrome_exe,

@@ -37,8 +37,14 @@ venv.bak/
 
 # Environment variables & Sensitive API Keys
 .env
-.env.local
-.env.*.local
+clip_engine/kaz_map/node_modules/
+_recycle_review/
+.env
+clip_engine/kaz_map/node_modules/
+_recycle_review/.local
+.env
+clip_engine/kaz_map/node_modules/
+_recycle_review/.*.local
 groq api.txt
 gemini api.txt
 api_keys.txt

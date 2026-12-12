@@ -946,8 +946,17 @@ class MainWindow(QMainWindow):
             "QProgressBar { background: #0C1426; border: 1px solid #334155; border-radius: 4px; color: #F4F6FA; text-align: center; font-size: 10px; }"
             "QProgressBar::chunk { background: #EABA3E; border-radius: 3px; }"
         )
+        self.btn_retry_failed_clips = QPushButton("↻ Retry Failed Clips", self.global_progress_banner)
+        self.btn_retry_failed_clips.setVisible(False)
+        self.btn_retry_failed_clips.setStyleSheet(
+            "QPushButton { background: #991B1B; color: #FFFFFF; border: 1px solid #EF4444; border-radius: 4px; padding: 3px 10px; font-weight: 700; font-size: 11px; }"
+            "QPushButton:hover { background: #B91C1C; }"
+        )
+        self.btn_retry_failed_clips.clicked.connect(self._on_retry_failed_clips)
+        self._failed_clip_records = []
         gp_lay.addWidget(self.global_progress_lbl, 1)
         gp_lay.addWidget(self.global_progress_bar)
+        gp_lay.addWidget(self.btn_retry_failed_clips)
         cc_layout.addWidget(self.global_progress_banner)
 
         body_layout.addWidget(self.stacked_pages, 1)
@@ -2348,6 +2357,8 @@ class MainWindow(QMainWindow):
         self.active_job_worker.job_completed.connect(self._on_job_completed)
         self.active_job_worker.job_failed.connect(self._on_job_failed)
         self.active_job_worker.job_cancelled.connect(self._on_job_cancelled)
+        if hasattr(self.active_job_worker, "clip_failures_reported"):
+            self.active_job_worker.clip_failures_reported.connect(self._on_clip_failures_reported)
         self.active_job_worker.start()
 
         if hasattr(self, "sidebar"):
@@ -2561,6 +2572,8 @@ class MainWindow(QMainWindow):
         self.active_job_worker.job_completed.connect(self._on_job_completed)
         self.active_job_worker.job_failed.connect(self._on_job_failed)
         self.active_job_worker.job_cancelled.connect(self._on_job_cancelled)
+        if hasattr(self.active_job_worker, "clip_failures_reported"):
+            self.active_job_worker.clip_failures_reported.connect(self._on_clip_failures_reported)
         self.active_job_worker.start()
 
     def _on_job_stage_changed(self, msg: str):
@@ -2714,6 +2727,72 @@ class MainWindow(QMainWindow):
         )
         if hasattr(self, "sidebar"):
             self.sidebar.set_current_page("audio")
+
+    def _on_clip_failures_reported(self, failed_list: list):
+        self._failed_clip_records = list(failed_list or [])
+        if not self._failed_clip_records:
+            self.btn_retry_failed_clips.setVisible(False)
+            return
+        ids = ", ".join(f"#{r.get('scene_id')}" for r in self._failed_clip_records[:8])
+        details = "\n".join(
+            f"Scene #{r.get('scene_id')} ({r.get('visual_type')}): {r.get('error', '')[:160]}"
+            for r in self._failed_clip_records
+        )
+        self.global_progress_banner.setVisible(True)
+        self.global_progress_lbl.setText(f"⚠️ {len(self._failed_clip_records)} clip(s) failed ({ids}) — click Retry to regenerate without losing progress.")
+        self.btn_retry_failed_clips.setText(f"↻ Retry Failed Clips ({len(self._failed_clip_records)})")
+        self.btn_retry_failed_clips.setToolTip(details)
+        self.btn_retry_failed_clips.setVisible(True)
+
+    def _on_retry_failed_clips(self):
+        if not self._failed_clip_records or not self.project.project_dir:
+            return
+        target_ids = {str(r.get("scene_id")) for r in self._failed_clip_records if r.get("scene_id")}
+        if not target_ids:
+            return
+        from PySide6.QtCore import QThread, Signal as _Sig
+
+        self.btn_retry_failed_clips.setEnabled(False)
+        self.global_progress_banner.setVisible(True)
+        self.global_progress_lbl.setText(f"↻ Retrying {len(target_ids)} failed clip(s)...")
+
+        scenes_ref = list(self.project.state.scenes or [])
+        proj_path = Path(self.project.project_dir)
+
+        class _RetryClipsWorker(QThread):
+            prog = _Sig(float, str)
+            done = _Sig(dict)
+
+            def run(self):
+                from backend.pipeline.stage2c_clip_render import Stage2CClipRender
+                res = Stage2CClipRender.render_clips(
+                    scenes=scenes_ref,
+                    project_dir=proj_path,
+                    progress_callback=lambda p, m: self.prog.emit(p, m),
+                    only_scene_ids=target_ids,
+                )
+                self.done.emit(res)
+
+        self._retry_clips_worker = _RetryClipsWorker(self)
+        self._retry_clips_worker.prog.connect(
+            lambda p, m: (self.global_progress_bar.setValue(int(p)), self.global_progress_lbl.setText(f"↻ {int(p)}% — {m}"))
+        )
+
+        def _on_done(res: dict):
+            self.btn_retry_failed_clips.setEnabled(True)
+            rem = res.get("failed_scenes") or []
+            if rem:
+                self._on_clip_failures_reported(rem)
+            else:
+                self._failed_clip_records = []
+                self.btn_retry_failed_clips.setVisible(False)
+                self.global_progress_bar.setValue(100)
+                self.global_progress_lbl.setText("✅ All retried clips rendered successfully!")
+                self._refresh_scenes_ui(scenes_ref)
+                QTimer.singleShot(4000, lambda: self.global_progress_banner.setVisible(False))
+
+        self._retry_clips_worker.done.connect(_on_done)
+        self._retry_clips_worker.start()
 
     def _on_job_progress_updated(self, progress: ProgressInfo):
         self.progress_panel.update_progress(progress)
