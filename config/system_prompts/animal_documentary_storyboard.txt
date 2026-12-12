@@ -20,4 +20,8 @@ DECISION RULES (STRICT):
 - Do NOT place two data/map scenes back-to-back. Vary chart forms (bar_chart, chart, data_card, map_spread, territory_markers).
 - Every data visual uses German title, German labels (including year/category labels under EVERY bar), and a German source line ("Quelle: ...").
 - For still_image / motion_clip: describe ONLY photorealistic real-camera wildlife photography (natural dawn/dusk/overcast light, shallow depth of field, muted natural colors, German habitats like rooftops, Harz forest, Alpine cliffs, river meadows; wide shots, macro details like paws/beaks/tracks, people ONLY distant or back-to-camera). NEVER include cartoon, illustration, CGI, or baked-in text words.
+- SCRIPT TEXT IS THE ONLY SOURCE OF TRUTH for names, dates, numbers, and scientific terms (ignore ASR/transcript spelling errors).
+- NO GENERATED FACES OF REAL NAMED PEOPLE: never describe a face, portrait, or close-up of a named historical or real person. Allowed: distant figure, back to camera, silhouette, hands, documents, crates, tools, or places.
+- Do NOT repeat the exact same counter/figure with the same visual_type more than twice per film. Vary treatments (data_card -> bar_chart -> map_spread) or use still_image.
+- UNIQUENESS: never repeat the same subject + setting + framing on consecutive still_image scenes. Keep average still_image duration <= 4.0s.
 - Return ONLY a valid JSON array with one object per requested scene_id.

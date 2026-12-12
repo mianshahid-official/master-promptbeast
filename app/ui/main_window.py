@@ -925,6 +925,30 @@ class MainWindow(QMainWindow):
         self.settings_profiles_page.settings_saved.connect(self._on_settings_saved_from_page)
         self.stacked_pages.addWidget(self.settings_profiles_page)
 
+        # Global persistent progress bar (visible across ALL pages during expansion & clip generation)
+        self.global_progress_banner = QFrame(self)
+        self.global_progress_banner.setVisible(False)
+        self.global_progress_banner.setStyleSheet(
+            "QFrame { background-color: #121826; border-bottom: 1px solid #2A354D; padding: 4px 14px; }"
+        )
+        gp_lay = QHBoxLayout(self.global_progress_banner)
+        gp_lay.setContentsMargins(12, 4, 12, 4)
+        gp_lay.setSpacing(12)
+        self.global_progress_lbl = QLabel("Ready", self.global_progress_banner)
+        self.global_progress_lbl.setStyleSheet("color: #EABA3E; font-weight: 700; font-size: 11px;")
+        self.global_progress_bar = QProgressBar(self.global_progress_banner)
+        self.global_progress_bar.setRange(0, 100)
+        self.global_progress_bar.setValue(0)
+        self.global_progress_bar.setFixedHeight(14)
+        self.global_progress_bar.setFixedWidth(260)
+        self.global_progress_bar.setStyleSheet(
+            "QProgressBar { background: #0C1426; border: 1px solid #334155; border-radius: 4px; color: #F4F6FA; text-align: center; font-size: 10px; }"
+            "QProgressBar::chunk { background: #EABA3E; border-radius: 3px; }"
+        )
+        gp_lay.addWidget(self.global_progress_lbl, 1)
+        gp_lay.addWidget(self.global_progress_bar)
+        cc_layout.addWidget(self.global_progress_banner)
+
         body_layout.addWidget(self.stacked_pages, 1)
         cc_layout.addWidget(body_container, 1)
         self.setCentralWidget(central_container)
@@ -2687,6 +2711,13 @@ class MainWindow(QMainWindow):
 
     def _on_job_progress_updated(self, progress: ProgressInfo):
         self.progress_panel.update_progress(progress)
+        if hasattr(self, "global_progress_banner"):
+            is_active = progress.status == JobStatus.RUNNING or (0.0 < float(progress.progress_percentage) < 100.0)
+            self.global_progress_banner.setVisible(is_active)
+            self.global_progress_bar.setValue(int(max(0.0, min(100.0, progress.progress_percentage))))
+            self.global_progress_lbl.setText(
+                f"⚡ {int(progress.progress_percentage)}% — {progress.message}"
+            )
         if hasattr(self, "plan_summary_lbl"):
             self.plan_summary_lbl.setText(f"⚡ <b>Generating prompts ({int(progress.progress_percentage)}%):</b> {progress.message}")
         if hasattr(self, "prompt_grid"):

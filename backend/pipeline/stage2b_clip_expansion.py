@@ -115,6 +115,14 @@ def validate_clip_spec(
         if not src:
             errors.append("source_de is required and cannot be empty for data/map scenes")
 
+    # Validate year/range labels (e.g. '2003/04', '2024/25') against script corpus so corrupted labels like '2020-25' fail
+    def _check_label_years(label_txt: str, ctx: str):
+        for ym in re.findall(r"\b((?:19|20)\d{2}\s*[/-]\s*\d{2,4})\b", label_txt or ""):
+            norm_ym = re.sub(r"\s+", "", ym).replace("-", "/")
+            corpus_norm = re.sub(r"\s+", "", corpus).replace("-", "/")
+            if norm_ym not in corpus_norm:
+                errors.append(f"unverified year range '{ym}' in {ctx} not found in script/narration")
+
     if vt == "bar_chart":
         bars = spec.get("bars")
         if not isinstance(bars, list) or len(bars) < 2:
@@ -126,6 +134,8 @@ def validate_clip_spec(
                     continue
                 if not str(b.get("label_de") or "").strip():
                     errors.append(f"bars[{idx}].label_de (year/category label) is mandatory")
+                else:
+                    _check_label_years(str(b.get("label_de")), f"bars[{idx}].label_de")
                 _check_num(b.get("value"), f"bars[{idx}].value")
     elif vt == "chart":
         rows = spec.get("rows") or spec.get("points")
@@ -138,10 +148,14 @@ def validate_clip_spec(
                     continue
                 if not str(r.get("label_de") or "").strip():
                     errors.append(f"rows[{idx}].label_de is mandatory")
+                else:
+                    _check_label_years(str(r.get("label_de")), f"rows[{idx}].label_de")
                 _check_num(r.get("value"), f"rows[{idx}].value")
     elif vt == "data_card":
         if not str(spec.get("label_de") or "").strip():
             errors.append("data_card requires non-empty label_de")
+        else:
+            _check_label_years(str(spec.get("label_de")), "data_card.label_de")
         _check_num(spec.get("value"), "data_card.value")
     elif vt == "map_spread":
         origins = spec.get("origins")

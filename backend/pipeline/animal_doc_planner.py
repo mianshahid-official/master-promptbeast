@@ -47,9 +47,10 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
     """
     Computes pro-rata (min, max) visual quotas relative to a 12-minute (720s) documentary:
       factor = max(0.0, duration_seconds) / 720.0
-      - data_charts (bar_chart, chart, data_card): 8-12 at 720s
-      - maps (map_spread, territory_markers):       2-4  at 720s
-      - motion_clips (motion_clip):                 4-8  at 720s
+      - data_charts (bar_chart, chart, data_card): 10-14 at 720s
+      - maps (map_spread, territory_markers):        3-5  at 720s
+      - motion_clips (motion_clip):                  6-8  at 720s
+    Total non-still target at 12 min: ~19-27 (preserves rich visual mix).
     """
     dur = max(0.0, float(duration_seconds or 0.0))
     if dur <= 0:
@@ -63,9 +64,9 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
         return (s_lo, s_hi)
 
     return {
-        "data_charts": _scale(8, 12),
-        "maps": _scale(2, 4),
-        "motion_clips": _scale(4, 8),
+        "data_charts": _scale(10, 14),
+        "maps": _scale(3, 5),
+        "motion_clips": _scale(6, 8),
     }
 
 
@@ -148,6 +149,8 @@ def enforce_quotas_spacing_and_durations(
         if float(sc.start) < HOOK_SECONDS and vt in DATA_MAP_TYPES:
             if not _has_explicit_number(sc.narration_excerpt):
                 vt = "still_image"
+        if vt in DATA_CHART_TYPES and not _has_explicit_number(f"{sc.narration_excerpt} {getattr(sc, 'data_hint', '')}"):
+            vt = "still_image"
         sc.visual_modality = vt
 
     # 2. Cap data_charts to max (keep strongest)
@@ -245,18 +248,38 @@ def enforce_quotas_spacing_and_durations(
         merged_scenes.append(cur)
         i += 1
 
+    # 6b. No repeated identical counter figure + visual_type > 2x per film
+    from backend.pipeline.script_truth import (
+        enforce_no_repeated_counters,
+        enforce_still_cadence,
+        find_consecutive_similar_stills,
+    )
+    dropped_dups = enforce_no_repeated_counters(merged_scenes, max_same_figure_type=2)
+    if dropped_dups:
+        print(f"[AnimalDocPlanner] Downgraded duplicate counter scene(s): {', '.join(dropped_dups)}")
+
+    # 6c. Cadence guard: split longest still beats if average still duration > 4.0s
+    merged_scenes = enforce_still_cadence(merged_scenes, max_avg_still_duration=4.0)
+
     # 7. Renumber scene_id and index cleanly once
     for idx, sc in enumerate(merged_scenes, start=1):
         sc.scene_id = f"{idx:03d}"
         sc.index = idx
 
+    dup_stills = find_consecutive_similar_stills(merged_scenes)
+    if dup_stills:
+        print(f"[AnimalDocPlanner] Warning: {len(dup_stills)} consecutive similar still pair(s) flagged: {dup_stills[:5]}")
+
     c_final = sum(1 for s in merged_scenes if s.visual_modality in DATA_CHART_TYPES)
     m_final = sum(1 for s in merged_scenes if s.visual_modality in MAP_TYPES)
     mo_final = sum(1 for s in merged_scenes if s.visual_modality == "motion_clip")
+    still_durs = [s.duration for s in merged_scenes if s.visual_modality == "still_image"]
+    avg_still = (sum(still_durs) / len(still_durs)) if still_durs else 0.0
     print(
         f"[AnimalDocPlanner] Planned {len(merged_scenes)} scenes "
         f"(charts/cards={c_final} [target {dc_min}-{dc_max}], "
         f"maps={m_final} [target {mp_min}-{mp_max}], "
-        f"motion_clips={mo_final} [target {mo_min}-{mo_max}])."
+        f"motion_clips={mo_final} [target {mo_min}-{mo_max}], "
+        f"avg_still={avg_still:.2f}s)."
     )
     return merged_scenes

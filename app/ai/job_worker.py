@@ -253,6 +253,29 @@ class CloudJobWorker(QThread):
                 )
                 self.scenes_streamed.emit(list(planned_scenes))
 
+                # Stage 2.6: Automatically render bar/chart/data_card/map MP4 clips via MAPTEMP_PATH
+                if p_dir and not self._is_cancelled:
+                    from backend.pipeline.stage2c_clip_render import Stage2CClipRender
+
+                    def _on_render_clip_progress(pct: float, msg: str):
+                        self.stage_changed.emit(msg)
+                        self.progress_updated.emit(ProgressInfo(
+                            stage=JobStage.VISUAL_STORYBOARD,
+                            status=JobStatus.RUNNING,
+                            progress_percentage=49.0 + (pct / 100.0) * 10.0,
+                            message=msg,
+                            total_scenes_target=total_scenes,
+                        ))
+
+                    Stage2CClipRender.render_clips(
+                        scenes=planned_scenes,
+                        project_dir=p_dir,
+                        progress_callback=_on_render_clip_progress,
+                        cancel_check=lambda: self._is_cancelled,
+                        include_motion_clips=False,
+                    )
+                    self.scenes_streamed.emit(list(planned_scenes))
+
             # -------------------------------------------------------------
             # STAGE 3: Image Prompt Generation
             # -------------------------------------------------------------

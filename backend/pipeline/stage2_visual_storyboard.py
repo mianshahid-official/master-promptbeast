@@ -75,6 +75,14 @@ class Stage2VisualStoryboard:
                 max_dur=max_dur
             )
 
+        is_animal_doc = bool(style_preset and getattr(style_preset, "id", "") == "animal_documentary")
+
+        # Animal Documentary: align scene Words strictly to master script BEFORE LLM planning
+        # (transcript speech.json is used for timing boundaries only, never for numbers/names/text).
+        if is_animal_doc and scenes and (story_text or "").strip():
+            from backend.pipeline.script_truth import align_scenes_to_script
+            scenes = align_scenes_to_script(scenes, story_text)
+
         # If scenes were sliced automatically and an LLM engine is available,
         # write concrete visual scene descriptions with ±3 lines of context and bible awareness.
         if used_auto_plan and scenes and engine is not None:
@@ -87,14 +95,17 @@ class Stage2VisualStoryboard:
                 cancel_check=cancel_check,
             )
 
-        is_animal_doc = bool(style_preset and getattr(style_preset, "id", "") == "animal_documentary")
-
         # Enhance scenes with bible references, characters, environments, and visual descriptions
         cls._enrich_scenes_with_intelligence(scenes, story_intelligence)
 
-        # Animal Documentary only: enforce typed storyboard quotas, spacing >= 45s, and 4-6s duration floor
+        # Animal Documentary only: sanitize real-person faces + enforce quotas/spacing/cadence/unique stills
         if is_animal_doc and scenes:
             from backend.pipeline.animal_doc_planner import enforce_quotas_spacing_and_durations
+            from backend.pipeline.script_truth import check_and_sanitize_real_person_faces
+            if (story_text or "").strip():
+                flagged_faces = check_and_sanitize_real_person_faces(scenes, story_text, sanitize=True)
+                if flagged_faces:
+                    print(f"[Stage2VisualStoryboard] Sanitized real-person face descriptions in scenes: {', '.join(flagged_faces)}")
             nar_dur = narration.duration_seconds if narration and narration.duration_seconds else (scenes[-1].end if scenes else 0.0)
             scenes = enforce_quotas_spacing_and_durations(scenes, narration_duration=nar_dur)
 

@@ -487,6 +487,10 @@ INSTRUCTIONS:
             "pigment", "blooms", "gouache", "layered", "habitat", "documentary", "lighting", "shadows",
             "composition", "silhouettes", "silhouette", "cold-press", "wet-on-wet", "contours", "crisp",
             "style", "illustration", "depicting", "captured", "medium", "wide", "close-up", "angle",
+            "photorealistic", "wildlife", "telephoto", "lens", "shallow", "depth", "field",
+            "muted", "natural", "overcast", "daylight", "bokeh", "soft", "diffused", "subtle",
+            "color", "palette", "organic", "textures", "ambient", "cinematic", "frame", "static",
+            "camera", "focus", "focused", "background", "foreground", "german", "european",
         }
         tokens = set(re.findall(r"[a-z0-9]{3,}", (text or "").lower()))
         return tokens - stop
@@ -532,10 +536,10 @@ INSTRUCTIONS:
                     f"setting, and composition faithful to this scene's narration: '{sc.narration_excerpt[:140]}'."
                 )
 
-            # 2. Word-count detail check (flag only genuinely stubby prompts < 90 words)
+            # 2. Word-count detail check (flag only genuinely stubby prompts < 55 words)
             wc = len(prompt_txt.split())
-            if wc < 90 and sc in scenes_to_check:
-                reasons.append(f"Too short ({wc} words). Expand to 180-220 words with concrete visual details.")
+            if wc < 55 and sc in scenes_to_check:
+                reasons.append(f"Too short ({wc} words). Expand to 100-180 words with concrete visual details.")
 
             # 3. Bible compliance check for characters & props
             if sc in scenes_to_check:
