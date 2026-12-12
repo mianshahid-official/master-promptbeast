@@ -49,8 +49,7 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
       factor = max(0.0, duration_seconds) / 720.0
       - data_charts (bar_chart, chart, data_card): 10-14 at 720s
       - maps (map_spread, territory_markers):        3-5  at 720s
-      - motion_clips (motion_clip):                  6-8  at 720s
-    Total non-still target at 12 min: ~19-27 (preserves rich visual mix).
+      - motion_clips:                                0    (disabled: bars/charts/maps or still_image only)
     """
     dur = max(0.0, float(duration_seconds or 0.0))
     if dur <= 0:
@@ -66,7 +65,7 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
     return {
         "data_charts": _scale(10, 14),
         "maps": _scale(3, 5),
-        "motion_clips": _scale(6, 8),
+        "motion_clips": (0, 0),
     }
 
 
@@ -141,10 +140,10 @@ def enforce_quotas_spacing_and_durations(
     mp_min, mp_max = quotas["maps"]
     mo_min, mo_max = quotas["motion_clips"]
 
-    # 1. Normalize types + hook rule
+    # 1. Normalize types + disable motion_clip + hook rule
     for sc in scenes:
         vt = (sc.visual_modality or "still_image").strip().lower()
-        if vt not in TYPED_VISUAL_TYPES:
+        if vt not in TYPED_VISUAL_TYPES or vt == "motion_clip":
             vt = "still_image"
         if float(sc.start) < HOOK_SECONDS and vt in DATA_MAP_TYPES:
             if not _has_explicit_number(sc.narration_excerpt):
