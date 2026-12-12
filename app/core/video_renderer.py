@@ -169,6 +169,75 @@ class VideoRenderer:
             f"trim=duration={duration_sec:.3f},setpts=PTS-STARTPTS"
         )
 
+    @staticmethod
+    def is_typed_clip_scene(sc: VisualScene) -> bool:
+        mod = (getattr(sc, "visual_modality", "") or "").strip().lower()
+        return mod in {
+            "motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"
+        }
+
+    @staticmethod
+    def probe_video_duration(video_path: str) -> Optional[float]:
+        """Returns video duration in seconds via ffprobe, or None if unavailable."""
+        if not shutil.which("ffprobe"):
+            return None
+        try:
+            r = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path],
+                capture_output=True, text=True, timeout=15
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return float(r.stdout.strip())
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def build_clip_segment_cmd(
+        cls,
+        clip_path: str,
+        output_seg_path: str,
+        duration_sec: float,
+        fps: int,
+        target_w: int,
+        target_h: int,
+        clip_duration: Optional[float] = None,
+    ) -> List[str]:
+        """
+        Builds FFmpeg command to encode a typed clip/chart/map scene segment:
+        - Scales/pads to target_w x target_h
+        - Normalizes FPS
+        - Freezes last frame via tpad if clip is shorter than scene duration (never stretches)
+        - Trims strictly to scene duration (no Ken Burns, no random transitions)
+        """
+        dur = max(0.5, float(duration_sec))
+        filters = [
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease",
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=#0C1426",
+            f"fps={fps}",
+        ]
+        if clip_duration is not None and clip_duration < dur - 0.02:
+            pad_sec = round(dur - clip_duration + 0.1, 3)
+            filters.append(f"tpad=stop_mode=clone:stop_duration={pad_sec}")
+        else:
+            # Safe clone pad even if ffprobe was unavailable
+            filters.append(f"tpad=stop_mode=clone:stop_duration={dur:.3f}")
+        filters.append(f"trim=duration={dur:.4f}")
+        filters.append("setpts=PTS-STARTPTS")
+
+        return [
+            "ffmpeg", "-y",
+            "-i", clip_path,
+            "-an",
+            "-vf", ",".join(filters),
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "18",
+            "-pix_fmt", "yuv420p",
+            "-r", str(fps),
+            str(output_seg_path),
+        ]
+
     @classmethod
     def render_video(
         cls,
@@ -266,6 +335,31 @@ class VideoRenderer:
 
             for i, (sc, img_path) in enumerate(zip(scenes, prepared_images)):
                 dur = max(0.5, sc.duration)
+                seg_file = temp_dir / f"seg_{i:04d}.ts"
+                clip_p = getattr(sc, "clip_path", None)
+
+                if cls.is_typed_clip_scene(sc) and clip_p and Path(clip_p).exists():
+                    clip_dur = cls.probe_video_duration(clip_p)
+                    seg_cmd = cls.build_clip_segment_cmd(
+                        clip_path=clip_p,
+                        output_seg_path=str(seg_file),
+                        duration_sec=dur,
+                        fps=fps,
+                        target_w=target_w,
+                        target_h=target_h,
+                        clip_duration=clip_dur,
+                    )
+                    proc = subprocess.run(seg_cmd, capture_output=True, text=True)
+                    if proc.returncode != 0:
+                        raise RuntimeError(f"Failed encoding typed clip scene #{i+1} ({sc.scene_id}):\n{proc.stderr}")
+                    seg_files.append(seg_file)
+                    if progress_callback:
+                        pct = 5.0 + ((i + 1) / total_scenes) * 65.0
+                        progress_callback(round(pct, 1), f"Inserting clip: Scene {i+1}/{total_scenes} ({sc.visual_modality})")
+                    continue
+                elif cls.is_typed_clip_scene(sc):
+                    print(f"[VideoRenderer] WARN: Typed scene #{sc.scene_id} ({sc.visual_modality}) missing clip_path — falling back to still/placeholder.")
+
                 zoom_filter = cls.build_zoompan_filter(
                     motion=cfg.motion_preset,
                     scene_index=i,

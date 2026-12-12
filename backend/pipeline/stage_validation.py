@@ -37,7 +37,12 @@ def validate_storyboard(scenes: List, narration=None) -> None:
             raise RuntimeError(f"Storyboard validation failed: duplicate scene_id '{sid}'.")
         seen_ids.add(sid)
         prompt = (getattr(s, "prompt", "") or "").strip()
-        if not prompt:
+        modality = (getattr(s, "visual_modality", "") or "").strip().lower()
+        has_clip_spec = bool(getattr(s, "clip_spec", None))
+        is_typed_clip = modality in {
+            "motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"
+        } and has_clip_spec
+        if not prompt and not is_typed_clip:
             raise RuntimeError(
                 f"Storyboard validation failed: scene '{sid}' has no prompt. "
                 f"Failing loudly instead of rendering a scene with no image prompt."

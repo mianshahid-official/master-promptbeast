@@ -162,9 +162,17 @@ class Stage3PromptGeneration:
             style_info = story_intelligence.visual_style_bible or {}
             style_summary = f"Palette: {style_info.get('color_palette', '')}. Lighting: {style_info.get('lighting_rules', '')}. Camera: {style_info.get('camera_guidelines', '')}"
 
-        # Identify which scenes need generation
+        # Identify which scenes need generation.
+        # Typed clip/chart/map scenes that already have a validated clip_spec are excluded
+        # from image prompt expansion (their prompt stays empty by design).
+        _typed_clip_modalities = {
+            "motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"
+        }
         scenes_to_process = []
         for s in storyboard:
+            mod = (getattr(s, "visual_modality", "") or "").strip().lower()
+            if mod in _typed_clip_modalities and getattr(s, "clip_spec", None):
+                continue
             if force_regenerate or not s.is_approved:
                 scenes_to_process.append(s)
 
@@ -475,6 +483,10 @@ INSTRUCTIONS:
             "borders", "chipped", "frayed", "random", "black", "dust", "spots", "thin", "vertical",
             "scratches", "hairline", "lines", "central", "subject", "remains", "sharp", "legible",
             "clear", "pure", "environment", "object", "no", "characters", "people", "present", "empty",
+            "watercolor", "washes", "wash", "paper", "grain", "editorial", "vector", "flat", "painted",
+            "pigment", "blooms", "gouache", "layered", "habitat", "documentary", "lighting", "shadows",
+            "composition", "silhouettes", "silhouette", "cold-press", "wet-on-wet", "contours", "crisp",
+            "style", "illustration", "depicting", "captured", "medium", "wide", "close-up", "angle",
         }
         tokens = set(re.findall(r"[a-z0-9]{3,}", (text or "").lower()))
         return tokens - stop
@@ -511,7 +523,7 @@ INSTRUCTIONS:
                 if not toks or not prev_toks:
                     continue
                 union = len(toks | prev_toks)
-                if union > 0 and (len(toks & prev_toks) / union) >= 0.55:
+                if union > 0 and (len(toks & prev_toks) / union) >= 0.72:
                     dup_of = prev_id
                     break
             if dup_of and sc in scenes_to_check:
@@ -520,9 +532,9 @@ INSTRUCTIONS:
                     f"setting, and composition faithful to this scene's narration: '{sc.narration_excerpt[:140]}'."
                 )
 
-            # 2. Word-count detail check (target 180-220 words)
+            # 2. Word-count detail check (flag only genuinely stubby prompts < 90 words)
             wc = len(prompt_txt.split())
-            if wc < 145 and sc in scenes_to_check:
+            if wc < 90 and sc in scenes_to_check:
                 reasons.append(f"Too short ({wc} words). Expand to 180-220 words with concrete visual details.")
 
             # 3. Bible compliance check for characters & props
@@ -578,16 +590,19 @@ INSTRUCTIONS:
             return
 
         flagged_scenes = [s for s in scenes_to_check if s.scene_id in notes]
-        qc_batch_sz = min(2, derive_stage3_batch_size(engine, 2))
-        total_batches = (len(flagged_scenes) + qc_batch_sz - 1) // qc_batch_sz
-
-        for b_idx in range(total_batches):
-            batch = flagged_scenes[b_idx * qc_batch_sz : (b_idx + 1) * qc_batch_sz]
-            pct = round(88.0 + ((b_idx + 1) / max(1, total_batches)) * 10.0, 1)
+        qc_cursor = 0
+        qc_batch_num = 0
+        while qc_cursor < len(flagged_scenes):
+            qc_batch_sz = derive_stage3_batch_size(engine, 15)
+            batch = flagged_scenes[qc_cursor : qc_cursor + qc_batch_sz]
+            qc_batch_num += 1
+            est_remaining = (len(flagged_scenes) - qc_cursor + qc_batch_sz - 1) // qc_batch_sz
+            est_total = (qc_batch_num - 1) + est_remaining
+            pct = round(88.0 + (qc_cursor / max(1, len(flagged_scenes))) * 10.0, 1)
             if progress_callback:
                 progress_callback(
                     pct,
-                    f"QC Pass: Rewriting {len(flagged_scenes)} similar/Bible-flagged prompts (batch {b_idx + 1}/{total_batches})...",
+                    f"QC Pass: Rewriting {len(flagged_scenes)} similar/Bible-flagged prompts (batch {qc_batch_num}/{est_total})...",
                 )
             cls._generate_batch_with_retry(
                 engine=engine,
@@ -606,6 +621,7 @@ INSTRUCTIONS:
                 max_retries=1,
                 raise_on_failure=False,
             )
+            qc_cursor += len(batch)
 
     @classmethod
     def regenerate_single_scene(

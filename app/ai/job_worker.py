@@ -223,6 +223,37 @@ class CloudJobWorker(QThread):
                 return
 
             # -------------------------------------------------------------
+            # STAGE 2.5: Clip-Spec Expansion (Animal Documentary only, Groq)
+            # -------------------------------------------------------------
+            if getattr(style_preset, "id", "") == "animal_documentary":
+                if self._is_cancelled:
+                    self.job_cancelled.emit()
+                    return
+                from backend.pipeline.stage2b_clip_expansion import Stage2BClipExpansion
+                self.stage_changed.emit("Stage 2.5/4 [Groq Pool]: Expanding typed chart/map/clip specs...")
+                p_dir = Path(self.project_dir) if self.project_dir else None
+
+                def _on_clip_progress(pct: float, msg: str):
+                    self.stage_changed.emit(msg)
+                    self.progress_updated.emit(ProgressInfo(
+                        stage=JobStage.VISUAL_STORYBOARD,
+                        status=JobStatus.RUNNING,
+                        progress_percentage=35.0 + (pct / 100.0) * 14.0,
+                        message=msg,
+                        total_scenes_target=total_scenes,
+                    ))
+
+                planned_scenes = Stage2BClipExpansion.execute(
+                    scenes=planned_scenes,
+                    story_intelligence=story_intel,
+                    engine=engine,
+                    progress_callback=_on_clip_progress,
+                    cancel_check=lambda: self._is_cancelled,
+                    project_dir=p_dir,
+                )
+                self.scenes_streamed.emit(list(planned_scenes))
+
+            # -------------------------------------------------------------
             # STAGE 3: Image Prompt Generation
             # -------------------------------------------------------------
             if self._is_cancelled:

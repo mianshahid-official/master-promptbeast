@@ -155,6 +155,9 @@ class StoryboardExporter:
                 "visual_subject": sc.visual_subject,
                 "visual_purpose": sc.visual_purpose,
                 "framing_suggestion": sc.framing_suggestion,
+                "visual_type": getattr(sc, "visual_modality", "cinematic_scene"),
+                "clip_spec": getattr(sc, "clip_spec", None),
+                "clip_path": getattr(sc, "clip_path", None),
                 "prompt": sc.prompt,
                 "is_manually_edited": sc.is_manually_edited
             }
@@ -167,8 +170,13 @@ class StoryboardExporter:
         }
 
     @staticmethod
-    def export_to_image_prompts_json(scenes: List[VisualScene]) -> Dict[str, Any]:
-        """Generates clean image_prompts.json optimized for direct ingestion by batch image generators."""
+    def _is_typed_clip_scene(sc: VisualScene) -> bool:
+        mod = (getattr(sc, "visual_modality", "") or "").strip().lower()
+        return mod in {"motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"} and bool(getattr(sc, "clip_spec", None))
+
+    @classmethod
+    def export_to_image_prompts_json(cls, scenes: List[VisualScene]) -> Dict[str, Any]:
+        """Generates clean image_prompts.json for still scenes only (excludes typed clip/chart/map scenes)."""
         prompts = [
             {
                 "scene_id": sc.scene_id,
@@ -180,6 +188,7 @@ class StoryboardExporter:
                 "is_manually_edited": sc.is_manually_edited
             }
             for sc in scenes
+            if not cls._is_typed_clip_scene(sc)
         ]
         return {
             "total_prompts": len(prompts),
@@ -241,18 +250,21 @@ class StoryboardExporter:
     def export_to_prompts_only(cls, scenes: List[VisualScene], thumbnail_prompt: Optional[str] = None) -> str:
         """
         Generates clean prompts_only.txt:
-        Each prompt is strictly on a single clean line (1 scene = 1 line), extracting the pure
-        visual prompt starting directly from Scene 001. No thumbnail prompt.
-        Single batch for all prompts with 2-digit zero-padded numbering: '01 ', '02 ' ... '100 ', '137 '.
+        Each still prompt is strictly on a single clean line (1 scene = 1 line), prefixed with
+        its REAL scene_id (never sequentially renumbered) so downloaded images stay bound to the
+        exact scene number even when typed clip/chart/map scenes are excluded.
         """
         lines = []
         for idx, sc in enumerate(scenes):
+            if cls._is_typed_clip_scene(sc):
+                continue
             raw = sc.prompt.strip() if sc.prompt else (sc.visual_subject or "")
             clean_p = cls.clean_prompt_single_line(raw)
             # Remove any existing leading numbers or scene prefixes to prevent duplicate numbering
             clean_p = re.sub(r"^(?:scene\s*)?\d+[\.\:\s\-]+", "", clean_p, flags=re.IGNORECASE).strip()
             if clean_p:
-                prefix = f"{idx + 1:02d} "
+                sid = str(sc.scene_id or "").strip()
+                prefix = f"{int(sid):03d} " if sid.isdigit() and len(sid) >= 3 else (f"{int(sid):02d} " if sid.isdigit() else f"{idx + 1:02d} ")
                 lines.append(f"{prefix}{clean_p}")
         return "\n".join(lines) + ("\n" if lines else "")
 

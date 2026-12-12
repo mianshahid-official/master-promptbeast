@@ -117,7 +117,6 @@ class AudioAlignmentEngine:
             audio_str,
             word_timestamps=True,
             initial_prompt=prompt if prompt else None,
-            language="en"
         )
 
         raw_words: List[Dict[str, Any]] = []

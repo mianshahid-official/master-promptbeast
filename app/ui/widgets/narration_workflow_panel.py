@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QThread
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models.scene import VisualScene
-from app.models.timeline import NarrationData
+from app.models.timeline import NarrationData, WordTimestamp
 from app.core.narration_workflow import (
     import_script_json,
     parse_visual_breakdown_text,
@@ -54,6 +54,7 @@ STYLE_PROMPT_MAP = {
     "century_old_photograph": "03_century_old_photograph_ai_prompt.txt",
     "3d_red_blue_stickman": "05_3d_red_blue_stickman_ai_prompt.txt",
     "wildlife_flat_2d": "06_wildlife_flat_2d_ai_prompt.txt",
+    "animal_documentary": "07_animal_documentary_ai_prompt.txt",
 }
 
 STYLE_FEATURE_HIGHLIGHTS = {
@@ -62,6 +63,7 @@ STYLE_FEATURE_HIGHLIGHTS = {
     "century_old_photograph": "📜 Century-Old Photograph Directives: Authentic Damaged Archival Print | Faded Warm Sepia, Aged Albumen, or Silver Gelatin Monochrome | 12 Dynamic Archival Treatments (Map Overlays, Diptych Splits, Engraving Splits, Leporello Folders, Silver Bleeding, Fold Creases, Document Archives, Split-Screen Trio, Textured Blur, Full Plates) | STRICTLY ZERO Modern RGB Colors.",
     "3d_red_blue_stickman": "⚔️ 3D Red & Blue Stickman Directives: Strict Faction Separation | Attacking Forces = 100% Solid Bright Red 3D Stick Figures | Defending Forces = 100% Solid Blue 3D Stick Figures | No Color Mixing on Tasks | Featureless Smooth Spherical Heads | Rounded 3D Block Geometry | Zero Realistic Anatomy.",
     "wildlife_flat_2d": "🎨 Wildlife Flat 2D + Watercolor Directives: Out-of-the-Box Flat 2D Silhouettes + Hand-Painted Watercolor Washes | Cold-Press Paper Grain & Pigment Blooms | Species-Accurate Birds, Animals & Insects | Macro-to-Wide Documentary Framing | Zero Photorealism or 3D CGI.",
+    "animal_documentary": "🎥 Animal Documentary (Tierdoku) Directives: Photorealistic Real-Camera Wildlife Photography | German Habitats (Rooftops, Harz Forest, Alpine Cliffs, River Meadows) | Typed Storyboard (Stills + Motion Clips + Navy/Gold Charts, Maps & Data Cards) | Groq Clip Specs | Zero Cartoon/CGI/Baked-in Text.",
 }
 
 
@@ -153,6 +155,85 @@ class PromptViewerDialog(QDialog):
         btn_row.addStretch()
         btn_row.addWidget(btn_close)
         lay.addLayout(btn_row)
+
+
+class LocalWhisperFolderWorker(QThread):
+    """Runs local faster-whisper (small, auto-detect language) and writes speech.json + script.txt."""
+    progress = Signal(str)
+    finished_data = Signal(str, str, str, object, str)  # (json_path, script_path, text, NarrationData, lang)
+    failed = Signal(str)
+
+    def __init__(self, audio_path: str, folder_path: str, write_script_txt: bool = True, model_size: str = "small", parent=None):
+        super().__init__(parent)
+        self.audio_path = audio_path
+        self.folder_path = folder_path
+        self.write_script_txt = write_script_txt
+        self.model_size = model_size
+
+    def run(self):
+        try:
+            self.progress.emit(f"⏳ Loading local Whisper ({self.model_size})...")
+            from faster_whisper import WhisperModel
+            model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+
+            self.progress.emit("⏳ Transcribing audio (auto-detecting language)...")
+            segments_gen, info = model.transcribe(
+                self.audio_path,
+                word_timestamps=True,
+                language=None,
+            )
+
+            detected_lang = getattr(info, "language", "unknown") or "unknown"
+            duration = round(float(getattr(info, "duration", 0.0) or 0.0), 3)
+            words_list: List[Dict[str, Any]] = []
+            word_objects: List[WordTimestamp] = []
+            segments_list: List[Dict[str, Any]] = []
+            text_parts: List[str] = []
+
+            for seg in segments_gen:
+                seg_text = (seg.text or "").strip()
+                if seg_text:
+                    text_parts.append(seg_text)
+                segments_list.append({
+                    "start": round(float(seg.start), 3),
+                    "end": round(float(seg.end), 3),
+                    "text": seg_text,
+                })
+                if getattr(seg, "words", None):
+                    for w in seg.words:
+                        cw = (w.word or "").strip()
+                        if not cw:
+                            continue
+                        st = round(float(w.start), 3)
+                        en = round(float(w.end), 3)
+                        words_list.append({"word": cw, "start": st, "end": en})
+                        word_objects.append(WordTimestamp(word=cw, start=st, end=en))
+
+            full_text = " ".join(text_parts).strip()
+            if not duration and word_objects:
+                duration = word_objects[-1].end
+
+            folder = Path(self.folder_path)
+            json_out = folder / "speech.json"
+            payload = {
+                "language": detected_lang,
+                "duration": duration,
+                "text": full_text,
+                "segments": segments_list,
+                "words": words_list,
+            }
+            json_out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+            script_out_str = ""
+            if self.write_script_txt:
+                script_out = folder / "script.txt"
+                script_out.write_text(full_text + "\n", encoding="utf-8")
+                script_out_str = str(script_out.resolve())
+
+            narration = NarrationData(duration_seconds=duration, words=word_objects)
+            self.finished_data.emit(str(json_out.resolve()), script_out_str, full_text, narration, detected_lang)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class NarrationWorkflowPanel(QWidget):
@@ -786,6 +867,24 @@ class NarrationWorkflowPanel(QWidget):
             self.lbl_audio_status.setText(f"✅ Audio: {audio_file.name}")
             self.lbl_audio_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
 
+        if audio_file and not json_file:
+            # Auto-run local faster-whisper (small, auto-detect language) to generate speech.json (+ script.txt if missing)
+            self.btn_browse_folder.setEnabled(False)
+            self.lbl_json_status.setText(f"⏳ No speech.json found — running local Whisper (small) on {audio_file.name}...")
+            self.lbl_json_status.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+            self._whisper_folder_worker = LocalWhisperFolderWorker(
+                audio_path=str(audio_file.resolve()),
+                folder_path=str(folder.resolve()),
+                write_script_txt=(script_file is None),
+                model_size="small",
+                parent=self,
+            )
+            self._whisper_folder_worker.progress.connect(self._on_folder_whisper_progress)
+            self._whisper_folder_worker.finished_data.connect(self._on_folder_whisper_finished)
+            self._whisper_folder_worker.failed.connect(self._on_folder_whisper_failed)
+            self._whisper_folder_worker.start()
+            return
+
         if loaded_parts:
             self.lbl_json_status.setText("✅ " + " | ".join(loaded_parts))
             self.lbl_json_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
@@ -794,6 +893,29 @@ class NarrationWorkflowPanel(QWidget):
             self.lbl_json_status.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent; border: none;")
 
         self.story_script_imported.emit(self.story_text, self.narration)
+
+    def _on_folder_whisper_progress(self, msg: str):
+        self.lbl_json_status.setText(msg)
+
+    def _on_folder_whisper_finished(self, json_path: str, script_path: str, full_text: str, narration: NarrationData, detected_lang: str):
+        self.btn_browse_folder.setEnabled(True)
+        self.json_path = json_path
+        self.narration = narration
+        if not self.txt_story_script.toPlainText().strip() and full_text:
+            self.story_text = full_text
+            self.txt_story_script.setPlainText(full_text)
+        wc = len(narration.words) if narration and narration.words else len(full_text.split())
+        dur = f"{narration.duration_seconds:.1f}s" if narration else "0.0s"
+        saved_note = "speech.json + script.txt" if script_path else "speech.json"
+        self.lbl_json_status.setText(f"✅ Whisper [{detected_lang.upper()}]: saved {saved_note} ({wc}w · {dur})")
+        self.lbl_json_status.setStyleSheet("color: #4CAF50; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        self.story_script_imported.emit(self.story_text, self.narration)
+
+    def _on_folder_whisper_failed(self, err: str):
+        self.btn_browse_folder.setEnabled(True)
+        self.lbl_json_status.setText(f"❌ Local Whisper failed: {err[:100]}")
+        self.lbl_json_status.setStyleSheet("color: #EF4444; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        QMessageBox.warning(self, "Local Whisper Error", f"Failed to transcribe audio with local Whisper:\n{err}")
 
     def _on_browse_script_txt(self):
         start_dir = str(Path("sample_inputs").resolve()) if Path("sample_inputs").exists() else "."

@@ -104,12 +104,19 @@ class PresetManager:
             sid = "mixed_media_collage"
         elif sid in ("cutout", "paper_cut", "paper_cutout_illustration"):
             sid = "paper_cutout"
+        elif sid in ("animal_documentary", "animal_doc", "wildlife_documentary", "tierdoku"):
+            sid = "animal_documentary"
+        elif sid in ("wildlife", "wildlife_flat_2d", "nature", "animals", "birds", "bugs"):
+            sid = "wildlife_flat_2d"
 
         res = cls._styles_cache.get(sid)
         if not res and sid == "vintage_photograph":
             res = cls._styles_cache.get("century_old_photograph")
         elif not res and sid == "century_old_photograph":
             res = cls._styles_cache.get("vintage_photograph")
+
+        if not res and sid == "animal_documentary":
+            return None
 
         if not res and cls._styles_cache:
             return cls._styles_cache.get("zombie_survival") or cls._styles_cache.get("century_old_photograph") or list(cls._styles_cache.values())[0]

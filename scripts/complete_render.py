@@ -19,6 +19,7 @@ from app.core.narration_workflow import import_script_json
 from app.core.video_renderer import VideoRenderer
 from app.models.scene import VisualScene
 from app.models.timeline import NarrationData
+from backend.pipeline.stage4_rendering import Stage4RenderingManager
 from app.models.video_config import (
     AspectRatio,
     MotionPreset,
@@ -125,6 +126,9 @@ def scan_project_assets(project_dir: Path) -> Tuple[List[VisualScene], str, Opti
         start = float(item.get("start", 0.0))
         end = float(item.get("end", start + float(item.get("duration", 3.5))))
         dur = float(item.get("duration", max(0.5, end - start)))
+        vtype = str(item.get("visual_type") or item.get("visual_modality") or "cinematic_scene").strip()
+        raw_clip_spec = item.get("clip_spec") if isinstance(item.get("clip_spec"), dict) else None
+        raw_clip_path = item.get("clip_path") or None
         scenes.append(
             VisualScene(
                 scene_id=sid,
@@ -136,7 +140,10 @@ def scan_project_assets(project_dir: Path) -> Tuple[List[VisualScene], str, Opti
                 end_word_index=item.get("end_word_index"),
                 narration_excerpt=str(item.get("narration_excerpt") or ""),
                 visual_subject=str(item.get("visual_subject") or f"Scene {sid}"),
+                visual_modality=vtype,
                 prompt=str(item.get("prompt") or ""),
+                clip_spec=raw_clip_spec,
+                clip_path=str(raw_clip_path) if raw_clip_path else None,
                 generation_status="generated",
                 is_approved=True,
             )
@@ -166,24 +173,52 @@ def scan_project_assets(project_dir: Path) -> Tuple[List[VisualScene], str, Opti
                 narration = res.narration
                 break
 
+    # Bind clips/ for typed scenes (Animal Documentary charts/maps/data-cards/motion clips)
+    typed_scenes = [sc for sc in scenes if VideoRenderer.is_typed_clip_scene(sc)]
+    still_scenes = [sc for sc in scenes if not VideoRenderer.is_typed_clip_scene(sc)]
+    clips_dir = project_dir / "clips"
+    if typed_scenes and clips_dir.exists() and clips_dir.is_dir():
+        clip_summary = Stage4RenderingManager.bind_clips_from_directory(scenes, str(clips_dir))
+        print(
+            f"  [OK] clips/        : {clip_summary.get('matched', 0)}/{len(typed_scenes)} "
+            f"typed clip(s) bound"
+        )
+        missing_clips = clip_summary.get("missing", [])
+        if missing_clips:
+            print(
+                f"  [WARN] Missing clip(s) for typed scene(s): {', '.join(missing_clips[:10])}"
+                f"{'...' if len(missing_clips) > 10 else ''} (renderer will fall back to still/placeholder)"
+            )
+    elif typed_scenes:
+        print(
+            f"  [WARN] {len(typed_scenes)} typed clip scene(s) in timeline.json, but clips/ folder not found "
+            "(renderer will fall back to still/placeholder)"
+        )
+
     # Scan images/ folder (recursive fallback if nested, sorted naturally)
     images_dir = project_dir / "images"
-    if not images_dir.exists():
+    if still_scenes and not images_dir.exists():
         raise FileNotFoundError(f"images/ folder not found in {project_dir}")
 
     img_exts = {".png", ".jpg", ".jpeg", ".webp"}
-    image_files = sorted(
-        [f for f in images_dir.rglob("*") if f.is_file() and f.suffix.lower() in img_exts],
-        key=_natural_num_key,
+    image_files = (
+        sorted(
+            [f for f in images_dir.rglob("*") if f.is_file() and f.suffix.lower() in img_exts],
+            key=_natural_num_key,
+        )
+        if images_dir.exists()
+        else []
     )
 
-    if len(image_files) != len(scenes):
+    if len(image_files) != len(still_scenes):
         raise RuntimeError(
             f"Image count mismatch! Found {len(image_files)} image(s) in '{images_dir}', "
-            f"but timeline.json has {len(scenes)} scene(s). Stopping render to prevent out-of-sync video."
+            f"but timeline.json has {len(still_scenes)} still scene(s)"
+            f"{f' (plus {len(typed_scenes)} typed clip scene(s))' if typed_scenes else ''}. "
+            "Stopping render to prevent out-of-sync video."
         )
 
-    # Map images by exact numeric scene index or sorted order
+    # Map images by exact numeric scene index or sorted order across still scenes only
     by_num: Dict[int, Path] = {}
     for f in image_files:
         m = re.search(r"(\d+)", f.stem)
@@ -193,19 +228,20 @@ def scan_project_assets(project_dir: Path) -> Tuple[List[VisualScene], str, Opti
                 by_num[num] = f
 
     missing_indices: List[int] = []
-    for idx, sc in enumerate(scenes, start=1):
-        matched = by_num.get(idx)
+    for seq_idx, sc in enumerate(still_scenes):
+        scene_num = int(sc.scene_id) if str(sc.scene_id).isdigit() else sc.index
+        matched = by_num.get(scene_num)
         if matched is None and len(by_num) == 0:
-            matched = image_files[idx - 1]
+            matched = image_files[seq_idx]
         if matched is None:
-            missing_indices.append(idx)
+            missing_indices.append(scene_num)
         else:
             sc.image_path = str(matched.resolve())
 
     if missing_indices:
         preview = ", ".join(str(i) for i in missing_indices[:10])
         raise RuntimeError(
-            f"Missing numbered image(s) for scene(s): {preview}"
+            f"Missing numbered image(s) for still scene(s): {preview}"
             f"{'...' if len(missing_indices) > 10 else ''}. Stopping render."
         )
 
@@ -241,9 +277,11 @@ def main() -> int:
     print(f"\nScanning project: {project_dir}")
 
     scenes, audio_path, narration = scan_project_assets(project_dir)
+    typed_count = sum(1 for sc in scenes if VideoRenderer.is_typed_clip_scene(sc))
+    still_count = len(scenes) - typed_count
     total_dur = scenes[-1].end if scenes else 0.0
-    print(f"  [OK] timeline.json : {len(scenes)} scenes ({total_dur:.1f}s)")
-    print(f"  [OK] images/       : {len(scenes)} matched images")
+    print(f"  [OK] timeline.json : {len(scenes)} scenes ({still_count} still, {typed_count} clip) ({total_dur:.1f}s)")
+    print(f"  [OK] images/       : {still_count} matched still images")
     print(f"  [OK] audio         : {Path(audio_path).name}")
     print(f"  [OK] timestamps    : {'Loaded (' + str(len(narration.words)) + ' words)' if narration else 'Not found (subtitles disabled if selected)'}")
 

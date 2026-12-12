@@ -2415,14 +2415,30 @@ class MainWindow(QMainWindow):
             mod_counts[m] = mod_counts.get(m, 0) + 1
 
         cine = mod_counts.get("cinematic_scene", 0)
-        chart = mod_counts.get("infographic_chart", 0)
+        stills = mod_counts.get("still_image", 0)
+        motion = mod_counts.get("motion_clip", 0)
+        chart = (
+            mod_counts.get("infographic_chart", 0)
+            + mod_counts.get("bar_chart", 0)
+            + mod_counts.get("chart", 0)
+        )
+        data_cards = mod_counts.get("data_card", 0) + mod_counts.get("data_counter", 0)
+        maps = (
+            mod_counts.get("map_spread", 0)
+            + mod_counts.get("territory_markers", 0)
+            + mod_counts.get("tactical_map", 0)
+        )
         blue = mod_counts.get("blueprint_schematic", 0)
         doc = mod_counts.get("historical_document", 0)
-        other = total - (cine + chart + blue + doc)
+        other = total - (cine + stills + motion + chart + data_cards + maps + blue + doc)
 
         parts = []
         if cine > 0: parts.append(f"{cine} Cinematic")
+        if stills > 0: parts.append(f"{stills} Stills")
+        if motion > 0: parts.append(f"{motion} Motion Clips")
         if chart > 0: parts.append(f"{chart} Charts")
+        if data_cards > 0: parts.append(f"{data_cards} Data Cards")
+        if maps > 0: parts.append(f"{maps} Maps")
         if blue > 0: parts.append(f"{blue} Blueprints")
         if doc > 0: parts.append(f"{doc} Documents")
         if other > 0: parts.append(f"{other} Graphics")

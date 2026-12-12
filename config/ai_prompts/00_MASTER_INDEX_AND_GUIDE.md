@@ -16,6 +16,8 @@ Each prompt is custom-tailored to one of PromptBeast's **11 production visual st
 | `02_whatif_flat_vector_ai_prompt.txt` | **What-If Flat Vector** | 2D flat vector night-world (`#12182E`, `#0A0E17`). Minimalist black stick figure with strictly locked bright RED hoodie (`#FF0000`), uniform limb thickness, tiny white dot eyes. Zero gradients, localized golden light pools. |
 | `03_century_old_photograph_ai_prompt.txt` | **Century-Old Photograph** | Authentic damaged archival print. Warm faded sepia, aged albumen, or silver gelatin monochrome. Naturally torn/chipped borders, dust specks, vertical scratches. Features 9 dynamic archival treatments (Map Overlays, Diptych Splits, Engraving Splits, Leporello Folders, Silver Bleeding, Fold Creases, Document Archives, Split-Screen Trios, Textured Blur). Strictly zero modern RGB colors. |
 | `05_3d_red_blue_stickman_ai_prompt.txt` | **3D Red & Blue Stickman** | Fully 3D toy-like CGI universe. Strict faction separation: Attackers/Invaders = 100% Solid Bright Red; Defenders = 100% Solid Blue. No color mixing on tasks. Featureless spherical heads, rounded block geometry. Zero realistic anatomy. |
+| `06_wildlife_flat_2d_ai_prompt.txt` | **Wildlife Flat 2D + Watercolor** | Hybrid flat 2D editorial vector silhouettes fused with hand-painted watercolor washes and cold-press paper grain for birds, animals, and insects documentaries. |
+| `07_animal_documentary_ai_prompt.txt` | **Animal Documentary (Tierdoku)** | Photorealistic real-camera wildlife photography in German habitats paired with typed storyboard beats (`still_image`, `motion_clip`, `bar_chart`, `chart`, `map_spread`, `territory_markers`, `data_card`) and dark-navy/gold data visuals. |
 
 ---
 

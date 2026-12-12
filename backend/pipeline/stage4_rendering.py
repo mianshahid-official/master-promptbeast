@@ -89,6 +89,68 @@ class Stage4RenderingManager:
         }
 
     @classmethod
+    def bind_clips_from_directory(
+        cls,
+        scenes: List[VisualScene],
+        clips_dir: str
+    ) -> Dict[str, Any]:
+        """
+        Auto-binds rendered MP4 clips (e.g. 'scene_042.mp4', '042.mp4') in clips_dir
+        strictly onto typed clip/chart/map scenes. Still scenes are never assigned a clip.
+        """
+        typed_modalities = {
+            "motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"
+        }
+        typed_scenes = [
+            s for s in scenes
+            if (getattr(s, "visual_modality", "") or "").strip().lower() in typed_modalities
+        ]
+        clip_p = Path(clips_dir)
+        if not clip_p.exists() or not clip_p.is_dir():
+            return {
+                "assigned": 0,
+                "missing": len(typed_scenes),
+                "missing_scene_ids": [s.scene_id for s in typed_scenes],
+                "unassigned_files": [],
+            }
+
+        files = [f for f in clip_p.iterdir() if f.is_file() and f.suffix.lower() in {".mp4", ".mov", ".mkv"}]
+        scenes_by_id: Dict[str, VisualScene] = {}
+        scenes_by_num: Dict[int, VisualScene] = {}
+        for s in typed_scenes:
+            scenes_by_id[s.scene_id.lower()] = s
+            scenes_by_id[f"scene_{s.scene_id.lower()}"] = s
+            try:
+                scenes_by_num[int(s.scene_id)] = s
+            except ValueError:
+                pass
+            if s.index:
+                scenes_by_num[s.index] = s
+
+        assigned_scenes = set()
+        assigned_files = set()
+        from app.core.asset_manager import extract_scene_number_from_filename
+        for f in sorted(files):
+            stem = f.stem.lower()
+            matched = scenes_by_id.get(stem)
+            if matched is None:
+                val = extract_scene_number_from_filename(f.name)
+                matched = scenes_by_num.get(val)
+            if matched is not None:
+                matched.clip_path = str(f.resolve())
+                assigned_scenes.add(matched.scene_id)
+                assigned_files.add(f.name)
+
+        missing_ids = [s.scene_id for s in typed_scenes if s.scene_id not in assigned_scenes and not s.clip_path]
+        unassigned = [f.name for f in files if f.name not in assigned_files]
+        return {
+            "assigned": len(typed_scenes) - len(missing_ids),
+            "missing": len(missing_ids),
+            "missing_scene_ids": missing_ids,
+            "unassigned_files": unassigned,
+        }
+
+    @classmethod
     def validate_assets_for_rendering(
         cls,
         scenes: List[VisualScene],

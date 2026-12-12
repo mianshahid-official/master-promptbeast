@@ -252,7 +252,14 @@ class PromptCardWidget(QFrame):
             "historical_document": ("#E53935", "#1F1515", "DOCUMENT"),
             "tactical_map": ("#FF7070", "#1F1515", "MAP"),
             "data_counter": ("#EF4444", "#1F1515", "DATA"),
-            "cinematic_scene": ("#E53935", "#1F1515", "CINEMATIC")
+            "cinematic_scene": ("#E53935", "#1F1515", "CINEMATIC"),
+            "still_image": ("#94A3B8", "#151922", "STILL"),
+            "motion_clip": ("#38BDF8", "#0F1E2E", "MOTION CLIP"),
+            "bar_chart": ("#EABA3E", "#1F1B0F", "BAR CHART"),
+            "chart": ("#EABA3E", "#1F1B0F", "CHART"),
+            "map_spread": ("#4ADE80", "#0F1F16", "MAP SPREAD"),
+            "territory_markers": ("#4ADE80", "#0F1F16", "TERRITORY"),
+            "data_card": ("#F59E0B", "#1F180D", "DATA CARD"),
         }
         fg, bg, label_txt = mod_colors.get(mod, ("#E53935", "#1F1515", "SCENE"))
         mod_lbl = QLabel(label_txt)

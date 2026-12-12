@@ -87,8 +87,16 @@ class Stage2VisualStoryboard:
                 cancel_check=cancel_check,
             )
 
+        is_animal_doc = bool(style_preset and getattr(style_preset, "id", "") == "animal_documentary")
+
         # Enhance scenes with bible references, characters, environments, and visual descriptions
         cls._enrich_scenes_with_intelligence(scenes, story_intelligence)
+
+        # Animal Documentary only: enforce typed storyboard quotas, spacing >= 45s, and 4-6s duration floor
+        if is_animal_doc and scenes:
+            from backend.pipeline.animal_doc_planner import enforce_quotas_spacing_and_durations
+            nar_dur = narration.duration_seconds if narration and narration.duration_seconds else (scenes[-1].end if scenes else 0.0)
+            scenes = enforce_quotas_spacing_and_durations(scenes, narration_duration=nar_dur)
 
         # Seamless timeline: heal natural sentence pauses (gaps <= 2.0s) between scenes
         for i in range(len(scenes) - 1):
@@ -313,6 +321,20 @@ class Stage2VisualStoryboard:
         return "\n".join(parts) or "(No additional bible context)"
 
     @classmethod
+    def _load_animal_doc_system_prompt(cls) -> str:
+        prompt_file = Path("config/system_prompts/animal_documentary_storyboard.txt")
+        if prompt_file.exists():
+            try:
+                return prompt_file.read_text(encoding="utf-8").strip()
+            except Exception:
+                pass
+        return (
+            "You are a master storyboard director for a photorealistic German wildlife documentary channel. "
+            "Assign each scene a visual_type (still_image, motion_clip, bar_chart, chart, map_spread, "
+            "territory_markers, data_card) and return ONLY a valid JSON array."
+        )
+
+    @classmethod
     def _describe_scene_batch(
         cls,
         batch: List[VisualScene],
@@ -321,7 +343,8 @@ class Stage2VisualStoryboard:
         bible_ctx: str,
         engine: BaseInferenceEngine,
         context_window: int = 3,
-    ) -> Dict[str, Dict[str, str]]:
+        is_animal_doc: bool = False,
+    ) -> Dict[str, Dict[str, Any]]:
         """Requests concrete visual descriptions for one batch with ±context_window lines."""
         first_idx = index_of[batch[0].scene_id]
         last_idx = index_of[batch[-1].scene_id]
@@ -332,12 +355,29 @@ class Stage2VisualStoryboard:
         ctx_after = "\n".join(f"  ({s.scene_id}) {s.narration_excerpt}" for s in after) or "  (end of story)"
         target_lines = "\n".join(f"{s.scene_id}: {s.narration_excerpt}" for s in batch)
 
-        system_prompt = (
-            "You are a master visual storyboard director. For each numbered narration line, "
-            "design a concrete, distinct on-screen visual scene grounded in the Production Bibles. "
-            "NEVER repeat or copy the narration text. Return ONLY a valid JSON array."
-        )
-        user_prompt = f"""STORY & PRODUCTION BIBLE:
+        if is_animal_doc:
+            system_prompt = cls._load_animal_doc_system_prompt()
+            user_prompt = f"""STORY & PRODUCTION BIBLE:
+{bible_ctx}
+
+CONTEXT BEFORE (read-only, do not output):
+{ctx_before}
+
+LINES TO STORYBOARD (answer EVERY scene_id):
+{target_lines}
+
+CONTEXT AFTER (read-only, do not output):
+{ctx_after}
+
+Return ONLY a JSON array of objects, one per target line:
+[{{"scene_id": "001", "visual_type": "still_image|motion_clip|bar_chart|chart|map_spread|territory_markers|data_card", "data_hint": "exact numbers/labels/places from narration or empty", "source_hint": "exact Quelle from script/Bible or empty", "environment": "exact German habitat or data card", "characters": ["species/character if present"], "visual_subject": "short concrete subject", "visual_idea": "one-line visual concept", "visual_description": "concrete present-tense visual scene", "camera_framing": "shot type & angle"}}]"""
+        else:
+            system_prompt = (
+                "You are a master visual storyboard director. For each numbered narration line, "
+                "design a concrete, distinct on-screen visual scene grounded in the Production Bibles. "
+                "NEVER repeat or copy the narration text. Return ONLY a valid JSON array."
+            )
+            user_prompt = f"""STORY & PRODUCTION BIBLE:
 {bible_ctx}
 
 RULES:
@@ -388,6 +428,9 @@ Return ONLY a JSON array of objects, one per target line:
                     if isinstance(raw_chars, str):
                         raw_chars = [c.strip() for c in raw_chars.split(",") if c.strip()]
                     out[sid] = {
+                        "visual_type": str(item.get("visual_type", "")).strip(),
+                        "data_hint": str(item.get("data_hint", "")).strip(),
+                        "source_hint": str(item.get("source_hint", "")).strip(),
                         "environment": str(item.get("environment", "")).strip(),
                         "characters": [str(c).strip() for c in raw_chars if str(c).strip()] if isinstance(raw_chars, list) else [],
                         "visual_subject": str(item.get("visual_subject", "")).strip(),
@@ -422,6 +465,7 @@ Return ONLY a JSON array of objects, one per target line:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Populates concrete visual descriptions on sliced scenes using batched LLM calls."""
+        is_animal_doc = bool(style_preset and getattr(style_preset, "id", "") == "animal_documentary")
         bible_ctx = cls._format_bible_context(story_intelligence)
         index_of = {s.scene_id: i for i, s in enumerate(scenes)}
         results: Dict[str, Dict[str, Any]] = {}
@@ -434,7 +478,7 @@ Return ONLY a JSON array of objects, one per target line:
             step = cls._derive_batch_size(engine, batch_size)
             batch = scenes[idx:idx + step]
             try:
-                results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine))
+                results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine, is_animal_doc=is_animal_doc))
             except Exception as exc:
                 print(f"[Stage2VisualStoryboard] Batch {batch[0].scene_id}-{batch[-1].scene_id} failed: {exc}")
             idx += len(batch)
@@ -453,7 +497,7 @@ Return ONLY a JSON array of objects, one per target line:
                 step = min(retry_cap, cls._derive_batch_size(engine, retry_cap))
                 batch = missing[retry_idx:retry_idx + step]
                 try:
-                    results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine))
+                    results.update(cls._describe_scene_batch(batch, scenes, index_of, bible_ctx, engine, is_animal_doc=is_animal_doc))
                 except Exception as exc:
                     print(f"[Stage2VisualStoryboard] Retry batch failed: {exc}")
                 retry_idx += len(batch)
@@ -464,6 +508,12 @@ Return ONLY a JSON array of objects, one per target line:
             data = results.get(scene.scene_id)
             if not data:
                 continue
+            if is_animal_doc and data.get("visual_type"):
+                scene.visual_modality = data["visual_type"]
+            if is_animal_doc and data.get("data_hint"):
+                scene.data_hint = data["data_hint"]
+            if is_animal_doc and data.get("source_hint"):
+                scene.source_hint = data["source_hint"]
             if data.get("environment"):
                 scene.environment = data["environment"]
                 scene.location_id = data["environment"]

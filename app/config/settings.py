@@ -58,6 +58,7 @@ class AppSettings(BaseModel):
     gemini_api_key: Optional[str] = Field(default="")
     gemini_api_keys: List[str] = Field(default_factory=list)
     gemini_model: str = Field(default="gemini-3.5-flash-lite")
+    maptemp_path: str = Field(default="")
     auth_token: Optional[str] = Field(default="")
     default_model: str = Field(default=DEFAULT_MODEL)
     default_subject_id: str = Field(default="history")
@@ -97,6 +98,10 @@ class SettingsManager:
                     with open(home_config, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     settings = AppSettings(**data)
+                    if not settings.maptemp_path:
+                        env_mt = os.environ.get("MAPTEMP_PATH", "").strip()
+                        if env_mt:
+                            settings.maptemp_path = env_mt
                     cls.save_settings(settings)
                     return settings
                 except Exception:
@@ -114,6 +119,11 @@ class SettingsManager:
                 settings.api_keys = [k.strip() for k in env_key.split(",") if k.strip()]
             if env_token:
                 settings.auth_token = env_token
+            if not settings.maptemp_path:
+                env_mt = os.environ.get("MAPTEMP_PATH", "").strip()
+                if env_mt:
+                    settings.maptemp_path = env_mt
+
             cls.save_settings(settings)
             return settings
 
@@ -164,6 +174,11 @@ class SettingsManager:
                 if g_list:
                     settings.gemini_api_keys = g_list
                     settings.gemini_api_key = g_list[0]
+
+            if not settings.maptemp_path:
+                env_mt = os.environ.get("MAPTEMP_PATH", "").strip()
+                if env_mt:
+                    settings.maptemp_path = env_mt
 
             cls.save_settings(settings)
             return settings

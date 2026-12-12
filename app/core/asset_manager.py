@@ -340,11 +340,21 @@ class AssetManager:
                         target_num = sub_num
                     number_map[target_num] = b_img
 
+        _typed_clip_modalities = {
+            "motion_clip", "bar_chart", "chart", "map_spread", "territory_markers", "data_card"
+        }
         bound_count = 0
+        still_seq_idx = 0
         updated_scenes = []
 
         for i, sc in enumerate(scenes):
             sc_copy = sc.model_copy(deep=True)
+            mod = (getattr(sc_copy, "visual_modality", "") or "").strip().lower()
+            if mod in _typed_clip_modalities and getattr(sc_copy, "clip_spec", None):
+                # Never bind or consume an image file for a typed clip/chart/map scene
+                updated_scenes.append(sc_copy)
+                continue
+
             scene_num = i + 1
             try:
                 scene_id_num = int(re.findall(r"\d+", sc.scene_id)[-1])
@@ -357,10 +367,11 @@ class AssetManager:
             if target_num in number_map:
                 sc_copy.image_path = str(number_map[target_num].resolve())
                 bound_count += 1
-            # 2. Sequential fallback if within list range
-            elif i < len(image_files):
-                sc_copy.image_path = str(image_files[i].resolve())
+            # 2. Sequential fallback (advances ONLY on still scenes so typed gaps never shift)
+            elif still_seq_idx < len(image_files):
+                sc_copy.image_path = str(image_files[still_seq_idx].resolve())
                 bound_count += 1
+            still_seq_idx += 1
 
             updated_scenes.append(sc_copy)
 
