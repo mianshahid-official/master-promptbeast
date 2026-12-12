@@ -24,7 +24,7 @@ MAP_TYPES = {"map_spread", "territory_markers"}
 DATA_MAP_TYPES = DATA_CHART_TYPES | MAP_TYPES
 
 HOOK_SECONDS = 30.0
-MIN_DATA_SPACING_SECONDS = 45.0
+MIN_DATA_SPACING_SECONDS = 25.0
 DATA_MIN_DURATION = 4.0
 DATA_MAX_DURATION = 6.0
 MOTION_MIN_DURATION = 3.0
@@ -47,9 +47,9 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
     """
     Computes pro-rata (min, max) visual quotas relative to a 12-minute (720s) documentary:
       factor = max(0.0, duration_seconds) / 720.0
-      - data_charts (bar_chart, chart, data_card): 10-14 at 720s
-      - maps (map_spread, territory_markers):        3-5  at 720s
-      - motion_clips:                                0    (disabled: bars/charts/maps or still_image only)
+      - data_charts (bar_chart, chart, data_card): 16-22 at 720s
+      - maps (map_spread, territory_markers):         5-8  at 720s
+      - motion_clips:                                 0    (disabled: bars/charts/maps or still_image only)
     """
     dur = max(0.0, float(duration_seconds or 0.0))
     if dur <= 0:
@@ -63,8 +63,8 @@ def compute_quotas(duration_seconds: float) -> Dict[str, Tuple[int, int]]:
         return (s_lo, s_hi)
 
     return {
-        "data_charts": _scale(10, 14),
-        "maps": _scale(3, 5),
+        "data_charts": _scale(16, 22),
+        "maps": _scale(5, 8),
         "motion_clips": (0, 0),
     }
 

@@ -90,10 +90,23 @@ def ease_out_quart(x: float) -> float:
     return 1.0 - (1.0 - x) ** 4
 
 
-def fmt_de(n: float) -> str:
-    if abs(n - round(n)) < 1e-6:
-        return f"{int(round(n)):,}".replace(",", ".")
-    return f"{n:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+def fmt_de(n: float, show_decimal: bool = False) -> str:
+    """Formats numbers in German style. Whole numbers never show stray decimal commas during count-up."""
+    if show_decimal:
+        return f"{n:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{int(round(n)):,}".replace(",", ".")
+
+
+def _is_decimal_display(display_text: str, target_val: float) -> bool:
+    if abs(target_val - round(target_val)) > 1e-6:
+        return True
+    # Also respect explicit decimal comma like "1,6" or "66,4 %"
+    return bool(__import__("re").search(r"\d,\d", display_text or ""))
+
+
+def _is_range_or_text_display(display_text: str) -> bool:
+    lo = (display_text or "").lower()
+    return any(tok in lo for tok in (" bis ", "–", " - ", "ca.", "über ", "mehr als"))
 
 
 def _load_font(filename: str, size: int) -> ImageFont.FreeTypeFont:
@@ -265,7 +278,7 @@ def _render_datacard_bars(spec: Dict[str, Any], out_path: Path) -> None:
                     card_col = (20, 32, 56, int(215 * a))
                     border_col = (*GOLD_B, int(190 * a)) if idx == 0 else (*BASE_C, int(180 * a))
                     draw.rounded_rectangle([cx - 330, 310, cx + 330, 740], radius=22, fill=card_col, outline=border_col, width=3)
-                    txt = b["display_de"] if p >= 0.985 else fmt_de(b["value"] * p)
+                    txt = b["display_de"] if p >= 0.985 else fmt_de(b["value"] * p, _is_decimal_display(b["display_de"], b["value"]))
                     num_col = GOLD_B if idx == 0 else IVORY
                     _draw_centered_text(draw, txt, f_big, cx, 490, num_col, a)
                     _draw_centered_text(draw, b["label_de"], f_lbl, cx, 625, IVORY, a)
@@ -341,7 +354,7 @@ def _render_datacard_bars(spec: Dict[str, Any], out_path: Path) -> None:
                     x0 = int(round(cx - bar_w / 2.0))
                     draw.rectangle([x0, baseline_y - h_now, x0 + bar_w, baseline_y], fill=(*b["color"], 255))
 
-                    num_text = b["display_de"] if prog >= 0.985 else fmt_de(b["value"] * prog)
+                    num_text = b["display_de"] if prog >= 0.985 else fmt_de(b["value"] * prog, _is_decimal_display(b["display_de"], b["value"]))
                     a_num = smoothstep(seg(t, b_t0, b_t0 + 0.18 * ts))
                     pop_u = seg(t, b_t1 - 0.05 * ts, b_t1 + 0.30 * ts) if is_last else 0.0
                     scale_pop = (
@@ -434,7 +447,7 @@ def _render_chart_rows(spec: Dict[str, Any], out_path: Path) -> None:
                 if prog > 0.0:
                     w_now = max(4, int(round(bar_max_w * (r["value"] / max_val) * prog)))
                     draw.rectangle([bar_x0, y0, bar_x0 + w_now, y0 + bar_h], fill=(*r["color"], 255))
-                    val_txt = r["display_de"] if prog >= 0.985 else fmt_de(r["value"] * prog)
+                    val_txt = r["display_de"] if prog >= 0.985 else fmt_de(r["value"] * prog, _is_decimal_display(r["display_de"], r["value"]))
                     val_col = GOLD_B if r["color"] == GOLD_B else IVORY
                     _draw_left_text(draw, val_txt, f_val, bar_x0 + w_now + 26, cy, val_col, smoothstep(seg(t, r_t0, r_t0 + 0.20 * ts)))
 
@@ -485,13 +498,24 @@ def _render_data_card(spec: Dict[str, Any], out_path: Path) -> None:
 
             p_num = ease_out_quart(seg(t, 0.45 * ts, 2.25 * ts))
             a_num = smoothstep(seg(t, 0.42 * ts, 0.68 * ts))
-            txt = display_final if p_num >= 0.985 else fmt_de(target_val * p_num)
-            pop_u = seg(t, 2.20 * ts, 2.65 * ts)
-            scale_pop = (
-                1.0 + 0.08 * math.sin(math.pi * pop_u) * math.exp(-pop_u * 2.2)
-                if 0.0 < pop_u < 1.0
-                else 1.0
-            )
+            if _is_range_or_text_display(display_final):
+                # Never count up to 19,7 and snap to "20 bis 30" — fade & pop cleanly instead!
+                txt = display_final
+                pop_u = seg(t, 0.45 * ts, 0.95 * ts)
+                scale_pop = (
+                    0.92 + 0.08 * ease_out_cubic(pop_u)
+                    if 0.0 < pop_u < 1.0
+                    else 1.0
+                )
+            else:
+                show_dec = _is_decimal_display(display_final, target_val)
+                txt = display_final if p_num >= 0.985 else fmt_de(target_val * p_num, show_dec)
+                pop_u = seg(t, 2.20 * ts, 2.65 * ts)
+                scale_pop = (
+                    1.0 + 0.08 * math.sin(math.pi * pop_u) * math.exp(-pop_u * 2.2)
+                    if 0.0 < pop_u < 1.0
+                    else 1.0
+                )
             _draw_centered_text(draw, txt, f_big, W / 2, 505, GOLD_B, a_num, scale=scale_pop, base_img=img)
 
             a_lbl = smoothstep(seg(t, 1.45 * ts, 1.95 * ts))

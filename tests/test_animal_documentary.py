@@ -59,13 +59,13 @@ class _MockEngine:
 
 def test_compute_quotas_baseline_and_prorata():
     q12 = compute_quotas(720.0)
-    assert q12["data_charts"] == (10, 14)
-    assert q12["maps"] == (3, 5)
+    assert q12["data_charts"] == (16, 22)
+    assert q12["maps"] == (5, 8)
     assert q12["motion_clips"] == (0, 0)
 
     q6 = compute_quotas(360.0)
-    assert q6["data_charts"] == (5, 7)
-    assert q6["maps"] == (2, 2)
+    assert q6["data_charts"] == (8, 11)
+    assert q6["maps"] == (2, 4)
     assert q6["motion_clips"] == (0, 0)
 
 

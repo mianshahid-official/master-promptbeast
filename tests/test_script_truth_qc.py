@@ -146,8 +146,8 @@ def test_repeated_counter_cap_and_still_cadence_and_quota_range():
     assert q["motion_clips"] == (0, 0)
     min_total = q["data_charts"][0] + q["maps"][0]
     max_total = q["data_charts"][1] + q["maps"][1]
-    assert 13 <= min_total <= 15
-    assert 18 <= max_total <= 20
+    assert 20 <= min_total <= 22
+    assert 28 <= max_total <= 32
 
 
 def test_stage3_qc_does_not_flag_normal_80_word_wildlife_prompts():
