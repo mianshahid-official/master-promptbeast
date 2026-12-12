@@ -28,10 +28,15 @@ def resolve_maptemp_path() -> Optional[Path]:
             raw = (getattr(settings, "maptemp_path", "") or "").strip()
         except Exception:
             raw = ""
-    if not raw:
-        return None
-    p = Path(raw).expanduser()
-    return p if p.exists() else None
+    if raw:
+        p = Path(raw).expanduser()
+        if p.exists():
+            return p
+    # Fallback to bundled in-app clip_engine/ folder (safe even after external folder is deleted)
+    bundled = Path(__file__).resolve().parent.parent.parent / "clip_engine"
+    if (bundled / "clips" / "render_clip.py").exists():
+        return bundled
+    return None
 
 
 class Stage2CClipRender:

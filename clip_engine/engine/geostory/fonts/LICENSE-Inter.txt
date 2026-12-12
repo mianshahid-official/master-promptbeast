@@ -1,0 +1,1 @@
+Inter font family - Copyright (c) The Inter Project Authors (https://github.com/rsms/inter). Licensed under the SIL Open Font License 1.1 (https://openfontlicense.org). Redistribution with software is permitted.
