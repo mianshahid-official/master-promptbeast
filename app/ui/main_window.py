@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QListView,
     QGridLayout,
+    QProgressBar,
 )
 
 from app.ui.widgets.custom_combo import PBComboBox
