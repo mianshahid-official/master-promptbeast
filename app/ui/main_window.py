@@ -2305,15 +2305,18 @@ class MainWindow(QMainWindow):
             analysis = story_intel.to_story_analysis()
             self.project.state.analysis = analysis
 
-            # Both storyboard and bibles were supplied: populate Studio immediately
+            # Switch to Studio immediately so the window never looks frozen while populating 150+ cards
+            if hasattr(self, "sidebar"):
+                self.sidebar.set_current_page("studio")
+            QApplication.processEvents()
+
+            # Both storyboard and bibles were supplied: populate Studio
             self._on_parallel_pipeline_ready(
                 analysis,
                 planned_scenes,
                 self.project.state.audio_file_path,
                 self.project.state.narration
             )
-            if hasattr(self, "sidebar"):
-                self.sidebar.set_current_page("studio")
             return
 
         # Script-only (or missing storyboard/bibles): run Stage 1 -> Stage 2 -> Stage 3 automatically
@@ -2369,40 +2372,42 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 print(f"[MainWindow] save_story_bibles notice: {e}")
 
-        # Update deliverables tab
-        try:
-            self.tab4_render.load_project_data(
-                scenes=planned_scenes,
-                audio_path=self.project.state.audio_file_path,
-                narration=self.project.state.narration
-            )
-        except Exception as e:
-            print(f"[MainWindow] tab4_render load notice: {e}")
+        # Defer off-screen Deliverables / Images / SceneSync table rebuilds so Studio stays instant & responsive
+        def _populate_secondary_tabs():
+            try:
+                self.tab4_render.load_project_data(
+                    scenes=planned_scenes,
+                    audio_path=self.project.state.audio_file_path,
+                    narration=self.project.state.narration
+                )
+            except Exception as e:
+                print(f"[MainWindow] tab4_render load notice: {e}")
 
-        # Update images panel & scene sync panel with audio & project folder
-        try:
-            if hasattr(self, "images_panel"):
-                if self.project.project_dir:
-                    self.images_panel.set_project(Path(self.project.project_dir))
-                if audio_path:
-                    self.images_panel.set_audio_path(audio_path)
-                if narration:
-                    self.images_panel.narration = narration
-                if planned_scenes:
-                    self.images_panel.scenes = planned_scenes
-                    self.images_panel._populate_table()
-                    self.images_panel._refresh_generate_btn_label()
-            if hasattr(self, "scene_sync_panel"):
-                if self.project.project_dir:
-                    self.scene_sync_panel.set_project(Path(self.project.project_dir))
-                if audio_path:
-                    self.scene_sync_panel.set_audio_path(audio_path)
-                if narration:
-                    self.scene_sync_panel.narration = narration
-                if planned_scenes:
-                    self.scene_sync_panel.scenes = planned_scenes
-        except Exception as e:
-            print(f"[MainWindow] images_panel / scene_sync_panel notice: {e}")
+            try:
+                if hasattr(self, "images_panel"):
+                    if self.project.project_dir:
+                        self.images_panel.set_project(Path(self.project.project_dir))
+                    if audio_path:
+                        self.images_panel.set_audio_path(audio_path)
+                    if narration:
+                        self.images_panel.narration = narration
+                    if planned_scenes:
+                        self.images_panel.scenes = planned_scenes
+                        self.images_panel._populate_table()
+                        self.images_panel._refresh_generate_btn_label()
+                if hasattr(self, "scene_sync_panel"):
+                    if self.project.project_dir:
+                        self.scene_sync_panel.set_project(Path(self.project.project_dir))
+                    if audio_path:
+                        self.scene_sync_panel.set_audio_path(audio_path)
+                    if narration:
+                        self.scene_sync_panel.narration = narration
+                    if planned_scenes:
+                        self.scene_sync_panel.scenes = planned_scenes
+            except Exception as e:
+                print(f"[MainWindow] images_panel / scene_sync_panel notice: {e}")
+
+        QTimer.singleShot(50, _populate_secondary_tabs)
 
     def _on_job_planning_ready(self, analysis, planned_scenes):
         self.start_gen_btn.setEnabled(True)
@@ -3072,28 +3077,35 @@ class MainWindow(QMainWindow):
 
     def _refresh_scenes_ui(self, scenes: List[VisualScene], select_first: bool = False):
         if hasattr(self, "prompt_grid"):
-            self.prompt_grid.load_scenes(scenes)
+            self.prompt_grid.setUpdatesEnabled(False)
+            try:
+                self.prompt_grid.load_scenes(scenes)
+            finally:
+                self.prompt_grid.setUpdatesEnabled(True)
         self.scene_count_badge.setText(f"{len(scenes)} Prompts")
+        self.scenes_list.setUpdatesEnabled(False)
         self.scenes_list.blockSignals(True)
-        self.scenes_list.clear()
-        filter_text = self.scene_search_input.text().strip().lower()
+        try:
+            self.scenes_list.clear()
+            filter_text = self.scene_search_input.text().strip().lower()
 
-        for sc in scenes:
-            if filter_text and filter_text not in sc.narration_excerpt.lower() and filter_text not in sc.visual_subject.lower() and filter_text not in sc.prompt.lower():
-                continue
+            for sc in scenes:
+                if filter_text and filter_text not in sc.narration_excerpt.lower() and filter_text not in sc.visual_subject.lower() and filter_text not in sc.prompt.lower():
+                    continue
 
-            item = QListWidgetItem()
-            edit_mark = " [EDITED]" if sc.is_manually_edited else ""
-            prompt_preview = (sc.prompt[:75] + "...") if len(sc.prompt) > 75 else sc.prompt
-            item.setText(
-                f"Image #{sc.scene_id} [{sc.start:.1f}s - {sc.end:.1f}s | {sc.duration:.1f}s]{edit_mark}\n"
-                f"  Subject: {sc.visual_subject}\n"
-                f"  Prompt: {prompt_preview}"
-            )
-            item.setData(Qt.ItemDataRole.UserRole, sc.scene_id)
-            self.scenes_list.addItem(item)
-
-        self.scenes_list.blockSignals(False)
+                item = QListWidgetItem()
+                edit_mark = " [EDITED]" if sc.is_manually_edited else ""
+                prompt_preview = (sc.prompt[:75] + "...") if len(sc.prompt) > 75 else sc.prompt
+                item.setText(
+                    f"Image #{sc.scene_id} [{sc.start:.1f}s - {sc.end:.1f}s | {sc.duration:.1f}s]{edit_mark}\n"
+                    f"  Subject: {sc.visual_subject}\n"
+                    f"  Prompt: {prompt_preview}"
+                )
+                item.setData(Qt.ItemDataRole.UserRole, sc.scene_id)
+                self.scenes_list.addItem(item)
+        finally:
+            self.scenes_list.blockSignals(False)
+            self.scenes_list.setUpdatesEnabled(True)
 
         if select_first and scenes:
             self.scenes_list.setCurrentRow(0)
